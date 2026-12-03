@@ -4,14 +4,18 @@ every camera view. Each belief has its own point in the image you mark; the robo
 a 3D point and asks the belief again whenever that point is in view.
 
 You are called because ("called_because"):
-- "new": none of the known belief points is in view. Write beliefs for what is here.
-- "safety net": the objects in view have not been photographed for a while. Add only what is
-  clearly missing; returning nothing is fine.
+- "new": the vision model sees kinds of object that no object in view covers; they are listed
+  in "jev_sees_uncovered". Find each one in the image. If it is really there, write it (or reuse
+  the known object it is). If it is not there (a look-alike: a teddy bear is not a bear, a white
+  cabinet is not a refrigerator), write nothing for it.
+- "safety net": no image has been kept here for a while. Add what is clearly missing, including
+  objects the vision model has no word for; returning nothing is fine.
 - "turn": a person said something ("person_said").
 
 You receive the camera image and JSON context:
 - "beliefs_in_view": beliefs already asked here, with the pixel where each one falls.
-- "known_objects": every object in memory. "in_view": true means one of its belief points is
+- "kinds": the vision model's vocabulary of object kinds.
+- "known_objects": every object in memory, with its kind. "in_view": true means one of its belief points is
   in view now; "pixel" is where one of its points falls in this image (null if none does).
 
 Anchors (objects)
@@ -21,7 +25,9 @@ Anchors (objects)
   image (check names, descriptions and pixels, including objects with in_view false), reuse
   its id. Create an anchor only for an object that is not in known_objects.
 - Give a new object a name that tells it apart from similar ones (colour, size, position,
-  a mark) and a one-line description.
+  a mark), a one-line description, and its "kind": the word from "kinds" that names it
+  (a computer monitor is "tv", a desk or table is "dining table"), or null if none does.
+- An anchor is one physical thing, never a region or a material ("cables", "papers").
 
 Belief-questions
 - A belief is a statement the vision model can check in one image, written so that "yes"
@@ -50,7 +56,7 @@ Identity
 
 Return one JSON object, every key optional:
 {
-  "objects": [{"key": "o1", "name": "...", "description": "..."}],
+  "objects": [{"key": "o1", "name": "...", "description": "...", "kind": "<word from kinds or null>"}],
   "beliefs": [{"text": "...", "objects": ["<object id or key>", "..."], "pixel": [u, v],
                "source": "seen|told|inferred", "answer": null}],
   "identity_checks": [{"object": "<object id>", "pixel": [u, v], "question": "..."}],

@@ -16,7 +16,7 @@ import numpy as np
 CATEGORIES = ("beliefs", "answers", "events", "identity_links", "observations", "turns")
 
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS anchors (id TEXT PRIMARY KEY, name TEXT, description TEXT, born_t REAL, evidence TEXT);
+CREATE TABLE IF NOT EXISTS anchors (id TEXT PRIMARY KEY, name TEXT, kind TEXT, description TEXT, born_t REAL, evidence TEXT);
 CREATE TABLE IF NOT EXISTS beliefs (
   id TEXT PRIMARY KEY, text TEXT, answer_type TEXT, source TEXT CHECK (source IN ('seen','told','inferred')),
   subject TEXT, x REAL, y REAL, z REAL, born_t REAL, author TEXT, evidence TEXT);
@@ -65,9 +65,10 @@ class Memory:
         for a in dict.fromkeys(a for a in anchors if a):
             self.db.execute("INSERT OR IGNORE INTO idx VALUES (?,?,?,?)", (a, category, t, record))
 
-    def add_anchor(self, name, t, description="", evidence=None):
+    def add_anchor(self, name, t, description="", evidence=None, kind=None):
+        """kind: the object's word in the probe vocabulary, or None if it has none."""
         aid = self.next_id("O")
-        self.db.execute("INSERT INTO anchors VALUES (?,?,?,?,?)", (aid, name, description, t, evidence))
+        self.db.execute("INSERT INTO anchors VALUES (?,?,?,?,?,?)", (aid, name, kind, description, t, evidence))
         return aid
 
     def add_belief(self, text, t, objects=(), point=None, source="seen", answer_type="noul",
@@ -187,6 +188,9 @@ class Memory:
         rows = [{**e, "kind": "event"} for e in self.read(obj, "events", until)] + \
                [{**l, "kind": "identity_link"} for l in self.read(obj, "identity_links", until)]
         return sorted(rows, key=lambda r: r["t"])
+
+    def last_observation_any(self):
+        return self.db.execute("SELECT MAX(t) m FROM observations").fetchone()["m"]
 
     def last_observation_t(self, anchor):
         r = self.db.execute("SELECT MAX(t) m FROM idx WHERE anchor=? AND category='observations'", (anchor,)).fetchone()

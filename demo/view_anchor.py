@@ -4,8 +4,9 @@ For every 1 Hz view it records which belief points the visibility check finds in
 and depth), which beliefs Jev is asked, whether the author is called and whether the view is kept.
 It then checks that the belief points about one physical object sit under one anchor.
 
-    python demo/view_anchor.py run      # real Jev + real LLM author; writes runs/demo_tum/
-    python demo/view_anchor.py figure   # contact sheet, top-down map of belief points, coherence.json
+    python demo/view_anchor.py run [seq]      # real Jev + real LLM author; writes runs/demo_tum_probes/<seq>/
+    python demo/view_anchor.py figure [seq]   # contact sheet, top-down map of belief points, coherence.json
+seq: room (default), desk, desk2, long_office
 """
 import io
 import json
@@ -22,9 +23,14 @@ from bqm.llm import LLM  # noqa: E402
 from bqm.store import Memory  # noqa: E402
 from bqm.writer import Config, LLMAuthor, View, Writer  # noqa: E402
 
-SEQ = ROOT / "data/tum/rgbd_dataset_freiburg1_room"
-OUT = ROOT / "runs/demo_tum"
-K = [[517.3, 0, 318.6], [0, 516.5, 255.3], [0, 0, 1]]   # TUM freiburg1 colour camera
+SEQS = {"room": "rgbd_dataset_freiburg1_room", "desk": "rgbd_dataset_freiburg1_desk",
+        "desk2": "rgbd_dataset_freiburg1_desk2", "long_office": "rgbd_dataset_freiburg3_long_office_household"}
+NAME = sys.argv[2] if len(sys.argv) > 2 else "room"
+SEQ = ROOT / "data/tum" / SEQS[NAME]
+OUT = ROOT / "runs/demo_tum_probes" / NAME
+K = ([[535.4, 0, 320.1], [0, 539.2, 247.6], [0, 0, 1]] if "freiburg3" in SEQS[NAME]   # TUM colour cameras
+     else [[517.3, 0, 318.6], [0, 516.5, 255.3], [0, 0, 1]])
+PROBES = json.loads((ROOT / "configs/probe_kinds.json").read_text())
 DEPTH_SCALE = 5000.0
 
 
@@ -71,11 +77,13 @@ def run():
     views = views_1hz()
     mem = Memory(OUT / "memory.sqlite", gap_s=1.5)
     llm = LLM("gpt-5.6-luna")
-    w = Writer(mem, LLMAuthor(llm, ROOT / "configs/author_prompt.md"), Config(), image_dir=OUT / "img")
+    cfg = Config(probe_kinds=tuple(PROBES["kinds"]), probe_template=PROBES["template"])
+    w = Writer(mem, LLMAuthor(llm, ROOT / "configs/author_prompt.md"), cfg, image_dir=OUT / "img")
     log = []
     for v in views:
         rec = w.process(v)
-        rec = {k: rec.get(k) for k in ("view", "t", "beliefs", "in_view", "author", "created", "keep", "jev_calls")} \
+        rec = {k: rec.get(k) for k in ("view", "t", "beliefs", "in_view", "author", "created", "keep", "jev_calls",
+                                       "probes_yes", "uncovered", "dismissed")} \
             | {"events": [list(e[:3]) for e in rec["events"]]}
         log.append(rec)
         print(json.dumps(rec))
@@ -97,7 +105,7 @@ def coherence(mem):
         P = pts[aid]
         med = np.median(P, axis=0) if len(P) else None
         spread = float(np.max(np.linalg.norm(P - med, axis=1))) if len(P) else None
-        per.append({"anchor": aid, "name": a["name"], "points": len(P),
+        per.append({"anchor": aid, "name": a["name"], "kind": a["kind"], "points": len(P),
                     "spread_m": None if spread is None else round(spread, 2),
                     "beliefs": [b["text"] for b in mem.read(aid, "beliefs") if b["subject"] == aid]})
     close = []

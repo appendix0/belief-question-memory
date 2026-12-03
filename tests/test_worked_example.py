@@ -32,7 +32,12 @@ class ScriptedJev:
         t, out = view.t, {}
         for k, q in questions.items():
             s = q["instructions"]
-            if "second headset" in s:
+            if s.endswith(" is visible in this image."):        # probe questions (the view-finder)
+                kind = s[2:-len(" is visible in this image.")]
+                desk = view.pose == DESK_POSE
+                out[k] = {"tv": 0.95 if desk else 0.02,
+                          "headset": 0.95 if (desk and t < clock(11, 0)) or not desk else 0.02}.get(kind, 0.02)
+            elif "second headset" in s:
                 out[k] = 0.93
             elif "monitor is on" in s:
                 out[k] = 0.08
@@ -54,8 +59,9 @@ class ScriptedAuthor:
         self.ctx = ctx
         if view.t == clock(2, 40):
             return {"objects": [{"key": "d", "name": "corner desk"},
-                                {"key": "o1", "name": "headset A", "description": "white over-ear headset"},
-                                {"key": "m", "name": "monitor"}],
+                                {"key": "o1", "name": "headset A", "description": "white over-ear headset",
+                                 "kind": "headset"},
+                                {"key": "m", "name": "monitor", "kind": "tv"}],
                     "beliefs": [
                         {"text": "Headset A is on the corner desk.", "objects": ["o1", "d"], "pixel": [300, 260]},
                         {"text": "There is a second headset on the corner desk.", "objects": ["d"], "pixel": [360, 260]},
@@ -87,8 +93,8 @@ class WorkedExample(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.mem = Memory(Path(cls.tmp.name) / "m.sqlite", gap_s=120)  # views here are 60 s apart
         cls.author = ScriptedAuthor()
-        w = Writer(cls.mem, cls.author, Config(safety_net_s=H), image_dir=Path(cls.tmp.name) / "img",
-                   jev=ScriptedJev())
+        w = Writer(cls.mem, cls.author, Config(safety_net_s=2 * H, probe_kinds=("tv", "headset")),
+                   image_dir=Path(cls.tmp.name) / "img", jev=ScriptedJev())
 
         def view(t, pose=DESK_POSE):
             return View(id=f"v{t}", t=t, rgb=b"\xff\xd8jpeg", depth=DEPTH, K=K, pose=pose)
@@ -106,8 +112,17 @@ class WorkedExample(unittest.TestCase):
         self.assertEqual(s["beliefs"], 4)          # Q1-Q3 seen, Q4 told
 
     def test_author_called_only_when_needed(self):
-        # new: no belief point in view (02:40, meeting room); turn; safety net at the 11:29 revisit
-        self.assertEqual([w for w, _ in self.author.calls], ["new", "turn", "safety net", "new"])
+        # 02:40: probes see a tv and a headset, nothing covers them (and no image kept yet); turn;
+        # safety net at the 11:29 revisit; 13:10: the headset probe fires where headset A is not in view
+        self.assertEqual([w for w, _ in self.author.calls], ["new+safety net", "turn", "safety net", "new"])
+
+    def test_probes_quiet_when_covered(self):
+        # 02:41-02:50: tv and headset probes say yes, but the monitor and headset A are in view
+        for r in self.recs[1:11]:
+            self.assertEqual(sorted(r["probes_yes"]), ["headset", "tv"])
+            self.assertEqual(r["uncovered"], [])
+        self.assertEqual(self.recs[-1]["uncovered"], ["headset"])
+        self.assertEqual(self.recs[-1]["dismissed"], [])     # the author linked it to headset A
 
     def test_author_sees_where_known_objects_are(self):
         known = {o["name"]: o for o in self.author.ctx["known_objects"]}     # context of the last call (13:10)
@@ -137,7 +152,7 @@ class WorkedExample(unittest.TestCase):
 
     def test_observations_kept_only_when_needed(self):
         why = [r["why"] for r in self.mem.db.execute("SELECT why FROM observations ORDER BY t")]
-        self.assertEqual(why, ["new", "referent", "after,safety net", "new"])   # the revisit is also past the safety-net interval
+        self.assertEqual(why, ["new,safety net", "referent", "after,safety net", "new"])   # the revisit is also past the safety-net interval
         self.assertEqual(len(self.recs), 16)                          # 16 views, 4 kept
 
     def test_identity_link(self):

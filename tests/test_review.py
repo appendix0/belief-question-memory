@@ -43,7 +43,7 @@ class Review(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             m = run_example(d)
             first = m.read("O1", "observations")[0]
-            self.assertEqual((first["t"], first["why"]), (clock(2, 40), "new"))
+            self.assertEqual((first["t"], first["why"]), (clock(2, 40), "safety net"))   # no probes in this run
 
     def test_backproject_ignores_missing_depth(self):
         depth = np.full((480, 640), 2.0)
@@ -138,17 +138,66 @@ class BeliefPoints(unittest.TestCase):
     def test_not_asked_when_blocked(self):
         self.assertEqual(self.asked(DESK_POSE, np.full((480, 640), 1.0)), [])   # something 1 m in front
 
-    def test_nothing_in_view_calls_the_author(self):
-        turned = np.eye(4)
-        turned[0, 3] = 1.5
-        class Rec:
-            calls = []
-            def write(self, why, *a, **k):
-                self.calls.append(why)
-                return {}
-        a = Rec()
-        Writer(self.m, a, jev=ConstJev()).process(View("v", 1.0, b"", DEPTH, K, turned.tolist()))
-        self.assertEqual(a.calls, ["new"])
+
+
+class Probes(unittest.TestCase):
+    """The view-finder: probe kinds no object in view covers call the author; dismissed kinds stay quiet."""
+
+    class Jev:
+        def __init__(self, yes):
+            self.yes = yes
+        def __call__(self, qs, view, model):
+            return {k: (0.95 if any(q["instructions"] == f"A {y} is visible in this image." for y in self.yes)
+                        else 0.9 if not q["instructions"].endswith("in this image.") else 0.02)
+                    for k, q in qs.items()}, {}
+
+    class Author:
+        def __init__(self, out=None):
+            self.calls, self.out = [], out or {}
+        def write(self, why, view, ctx, turn=None):
+            self.calls.append((why, ctx["jev_sees_uncovered"]))
+            return self.out
+
+    def setUp(self):
+        self.d = tempfile.TemporaryDirectory()
+        self.m = Memory(Path(self.d.name) / "m.sqlite")
+        o = self.m.add_anchor("mug", 0.0, kind="cup")
+        self.m.add_observation("F0", 0.0, {}, None, None, "seed", [o])   # a recent image: no safety net
+        self.m.add_belief("The mug is on the desk.", 0.0, objects=[o], point=(0.0, 0.0, 2.0))
+
+    def tearDown(self):
+        self.d.cleanup()
+
+    def run_view(self, yes, author, t=1.0, pose=DESK_POSE):
+        w = getattr(self, "w", None) or Writer(self.m, author, Config(probe_kinds=("cup", "laptop", "bear")),
+                                               jev=self.Jev(yes))
+        w.author, w.jev, self.w = author, self.Jev(yes), w
+        return w.process(View(f"v{t}", t, b"", DEPTH, K, pose))
+
+    def test_covered_kind_is_quiet(self):
+        a = self.Author()
+        r = self.run_view(["cup"], a)
+        self.assertEqual((r["probes_yes"], r["uncovered"], a.calls), (["cup"], [], []))
+
+    def test_uncovered_kind_calls_the_author(self):
+        a = self.Author({"objects": [{"key": "l", "name": "black laptop", "kind": "laptop"}],
+                         "beliefs": [{"text": "The black laptop is open.", "objects": ["l"], "pixel": [320, 240]}]})
+        r = self.run_view(["cup", "laptop"], a)
+        self.assertEqual(a.calls, [("new", ["laptop"])])
+        self.assertEqual(r["dismissed"], [])
+        self.assertEqual(self.m.anchors()[-1]["kind"], "laptop")
+        r2 = self.run_view(["cup", "laptop"], self.Author(), t=2.0)       # the laptop's point is now in view
+        self.assertEqual(r2["uncovered"], [])
+
+    def test_look_alike_is_dismissed_nearby(self):
+        a = self.Author({})                                               # 'bear' fires; the author finds no bear
+        r = self.run_view(["bear"], a)
+        self.assertEqual(r["dismissed"], ["bear"])
+        a2 = self.Author()
+        self.assertEqual(self.run_view(["bear"], a2, t=2.0)["uncovered"], [])   # quiet at the same spot
+        far = np.eye(4)
+        far[0, 3] = 5.0                                                   # 5 m away: it may be a real bear
+        self.assertEqual(self.run_view(["bear"], a2, t=3.0, pose=far.tolist())["uncovered"], ["bear"])
 
 
 if __name__ == "__main__":

@@ -1,7 +1,9 @@
 """Writing process (sketch 4.1): visibility check -> Jev -> critic -> LLM author (only when called).
 
 Each camera-checkable belief has its own 3D point; a belief is asked only when its point is in view
-and not blocked. Anchors are objects only.
+and not blocked. Anchors are objects only. New objects are found by probe questions (step 0e): in the
+same Jev call, one atomic "A {kind} is visible" per kind in a vocabulary; a confident yes for a kind no
+object in view covers calls the author.
 """
 import io
 import json
@@ -34,6 +36,9 @@ class Config:
     edge_px: int = 16             # a point this close to the image edge is not asked: its object may be cut off
     max_range_m: float = 6.0
     jev_model: str = "jev-latest"
+    probe_kinds: tuple = ()       # the view-finder's vocabulary; empty = no probes
+    probe_template: str = "A {name} is visible in this image."
+    dismiss_m: float = 2.0        # a kind the author found nothing for stays quiet within this distance of the camera
 
 
 def jev_call(questions, view, model):
@@ -49,6 +54,7 @@ class Writer:
     image_dir: Path = None
     jev: object = jev_call
     log: list = field(default_factory=list)
+    dismissed: list = field(default_factory=list)   # (kind, camera xyz): probe fired, author found nothing
 
     def _visible(self, xyz, view):
         c = self.cfg
@@ -63,11 +69,19 @@ class Writer:
         in_view = list(dict.fromkeys(a for b in seen for a in m.anchors_of(b["id"])))
         rec["beliefs"], rec["in_view"] = [b["id"] for b in seen], in_view
 
-        # Jev: every belief whose point is in view, one call.
+        # Jev: every belief whose point is in view, plus the probes, one call.
+        qs = {b["id"]: jev_api.noul(b["text"]) for b in seen}
+        probes = {f"probe{i}": k for i, k in enumerate(c.probe_kinds)}
+        qs.update({q: jev_api.noul(c.probe_template.format(name=k)) for q, k in probes.items()})
         p = {}
-        if seen:
-            p, _ = self.jev({b["id"]: jev_api.noul(b["text"]) for b in seen}, view, c.jev_model)
+        if qs:
+            p, _ = self.jev(qs, view, c.jev_model)
             rec["jev_calls"] += 1
+        cam = np.asarray(view.pose, float)[:3, 3]
+        covered = {m.anchor(a)["kind"] for a in in_view} - {None}
+        rec["probes_yes"] = [k for q, k in probes.items() if p[q] >= c.yes]
+        rec["uncovered"] = [k for k in rec["probes_yes"] if k not in covered and not any(
+            d == k and np.linalg.norm(cam - x) <= c.dismiss_m for d, x in self.dismissed)]
 
         # Critic: decide everything to write, keep the observation, then write citing it.
         keep, call = set(), []
@@ -78,14 +92,16 @@ class Writer:
             if new in ("yes", "no") and old in ("yes", "no") and new != old:
                 rec["events"].append((b["id"], old, new, old_t, view.t))
                 keep.add("after")
-        if not seen:
+        if rec["uncovered"]:
             keep.add("new")
             call.append("new")
         if turn is not None:
             keep.add("referent")
             call.append("turn")
-        if any(m.last_observation_t(a) is None or view.t - m.last_observation_t(a) >= c.safety_net_s for a in in_view):
-            keep.add("safety net")
+        last = m.last_observation_any()
+        if last is None or view.t - last >= c.safety_net_s or any(
+                m.last_observation_t(a) is None or view.t - m.last_observation_t(a) >= c.safety_net_s for a in in_view):
+            keep.add("safety net")   # also catches what the vocabulary cannot name
             call.append("safety net")
 
         obs = self._keep(view, sorted(keep), in_view) if keep else None
@@ -94,6 +110,9 @@ class Writer:
             touched = self._author(view, "+".join(call), seen, in_view, rec, obs, turn=turn)
             if obs:
                 m._list(touched, "observations", view.t, obs)
+            found = {m.anchor(a)["kind"] for a in touched}
+            rec["dismissed"] = [k for k in rec["uncovered"] if k not in found]
+            self.dismissed += [(k, cam) for k in rec["dismissed"]]
         for bid, old, new, old_t, t in rec["events"]:
             m.add_event(bid, old, new, old_t, t, evidence=obs)
         for obj, point, q in rec.pop("pending_links", []):
@@ -118,9 +137,9 @@ class Writer:
         known = []
         for a in m.anchors():
             pix = next((px for px in (self._pixel_of(pt, view) for pt in m.subject_points(a["id"])) if px), None)
-            known.append({"id": a["id"], "name": a["name"], "description": a["description"],
+            known.append({"id": a["id"], "name": a["name"], "kind": a["kind"], "description": a["description"],
                           "in_view": a["id"] in in_view, "pixel": pix})
-        ctx = {"time": view.t,
+        ctx = {"time": view.t, "jev_sees_uncovered": rec.get("uncovered", []), "kinds": list(c.probe_kinds),
                "beliefs_in_view": [{"id": b["id"], "text": b["text"], "objects": m.anchors_of(b["id"]),
                                     "pixel": self._pixel_of((b["x"], b["y"], b["z"]), view)} for b in seen],
                "known_objects": known}
@@ -128,7 +147,8 @@ class Writer:
         rec["author"] = why
         ids, touched = {}, []
         for ob in _items(out, "objects", "key", "name"):
-            ids[ob["key"]] = m.add_anchor(ob["name"], view.t, ob.get("description", ""), evidence=obs)
+            kind = ob.get("kind") if ob.get("kind") in c.probe_kinds else None
+            ids[ob["key"]] = m.add_anchor(ob["name"], view.t, ob.get("description", ""), evidence=obs, kind=kind)
             touched.append(ids[ob["key"]])
         known_ids = {a["id"] for a in m.anchors()}
 
