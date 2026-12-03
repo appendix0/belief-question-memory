@@ -4,9 +4,11 @@ import numpy as np
 
 def backproject(u, v, depth, K, pose):
     """Pixel (u, v) with its depth -> world point, or None if depth is missing."""
-    d = float(np.median(_window(depth, u, v)))
-    if not d > 0:
+    w = _window(depth, u, v)
+    w = w[w > 0]  # 0 = no depth; including it pulls the point toward the camera
+    if w.size == 0:
         return None
+    d = float(np.median(w))
     x = (u - K[0][2]) * d / K[0][0]
     y = (v - K[1][2]) * d / K[1][1]
     return (np.asarray(pose) @ np.array([x, y, d, 1.0]))[:3]

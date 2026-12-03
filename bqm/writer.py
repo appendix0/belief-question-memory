@@ -67,7 +67,7 @@ class Writer:
         p, _ = self.jev(qs, view, c.jev_model)
         rec["jev_calls"] += 1
 
-        # Critic.
+        # Critic: decide everything to write, keep the observation, then write citing it.
         keep = set()
         for b in beliefs:
             old, old_t = m.current(b["id"])
@@ -76,35 +76,37 @@ class Writer:
             if new in ("yes", "no") and old in ("yes", "no") and new != old:
                 rec["events"].append((b["id"], old, new, old_t, view.t))
                 keep.add("after")
-        new_places = []
-        if p["__novel__"] >= c.yes:
-            new_places += self._author(view, "new", places, rec)
+        novel = p["__novel__"] >= c.yes
+        if novel:
             keep.add("new")
         if turn is not None:
-            new_places += self._author(view, "turn", places, rec, turn=turn)
             keep.add("referent")
         for pl in places:
             last = m.last_observation_t(pl["id"])
             if last is None or view.t - last >= c.safety_net_s:
                 keep.add("safety net")
 
-        obs = None
-        if keep:
-            obs = self._keep(view, sorted(keep), [pl["id"] for pl in places] + new_places)
-            rec["keep"] = sorted(keep)
+        obs = self._keep(view, sorted(keep), [pl["id"] for pl in places]) if keep else None
+        rec["keep"] = sorted(keep)
+        new_places = []
+        if novel:
+            new_places += self._author(view, "new", places, rec, obs)
+        if turn is not None:
+            new_places += self._author(view, "turn", places, rec, obs, turn=turn)
+        if obs and new_places:
+            m._list(new_places, "observations", view.t, obs)
         for bid, old, new, old_t, t in rec["events"]:
             m.add_event(bid, old, new, old_t, t, evidence=obs)
-        if rec.get("pending_links"):
-            for obj, place, q in rec.pop("pending_links"):
-                pl, _ = self.jev({"same": jev_api.noul(q)}, view, c.jev_model)
-                rec["jev_calls"] += 1
-                m.add_identity_link(obj, place, view.t, pl["same"], evidence=obs)
+        for obj, place, q in rec.pop("pending_links", []):
+            pl, _ = self.jev({"same": jev_api.noul(q)}, view, c.jev_model)
+            rec["jev_calls"] += 1
+            m.add_identity_link(obj, place, view.t, pl["same"], evidence=obs)
         m.commit()
         self.log.append(rec)
         return rec
 
     # ---------- the LLM author ----------
-    def _author(self, view, why, places, rec, turn=None):
+    def _author(self, view, why, places, rec, obs, turn=None):
         m, c = self.mem, self.cfg
         ctx = {
             "time": view.t,
@@ -118,28 +120,33 @@ class Writer:
         out = self.author.write(why, view, ctx, turn)
         rec["author"] = why if rec["author"] is None else rec["author"] + "+" + why
         ids, created_places = {}, []
-        for pl in out.get("places", []):
+        known = {a["id"] for a in m.anchors()}
+        for pl in _items(out, "places", "key", "name", "pixel"):
             xyz = geometry.backproject(pl["pixel"][0], pl["pixel"][1], view.depth, view.K, view.pose)
             if xyz is None:
                 continue
             ids[pl["key"]] = m.add_anchor("place", pl["name"], view.t, pl.get("description", ""),
                                           tuple(float(x) for x in xyz), pl.get("radius_m", c.place_radius_m),
-                                          evidence=view.id)
+                                          evidence=obs)
             created_places.append(ids[pl["key"]])
-        for ob in out.get("objects", []):
-            ids[ob["key"]] = m.add_anchor("object", ob["name"], view.t, ob.get("description", ""), evidence=view.id)
-        ref = lambda k: ids.get(k, k)  # noqa: E731
+        for ob in _items(out, "objects", "key", "name"):
+            ids[ob["key"]] = m.add_anchor("object", ob["name"], view.t, ob.get("description", ""), evidence=obs)
+        known |= set(ids.values())
+        ref = lambda k: ids.get(k, k) if ids.get(k, k) in known else None  # noqa: E731  unknown refs dropped
         turn_id = None
         if turn is not None:
             turn_id = m.add_turn(view.t, turn.get("speaker", "person"), turn["text"],
-                                 anchors=[ref(a) for a in out.get("mentions", [])])
+                                 anchors=[ref(a) for a in out.get("mentions", []) if isinstance(a, str)])
         new_checkable = []
         told = []
-        for b in out.get("beliefs", []):
-            place = ref(b["place"]) if b.get("place") else None
-            bid = m.add_belief(b["text"], view.t, place=place, objects=[ref(o) for o in b.get("objects", [])],
+        for b in _items(out, "beliefs", "text"):
+            place = ref(b["place"]) if isinstance(b.get("place"), str) else None
+            if m.anchor(place)["kind"] != "place" if place else False:
+                place = None  # a belief is checked at a place, never at an object
+            bid = m.add_belief(b["text"], view.t, place=place,
+                               objects=[ref(o) for o in b.get("objects", []) if isinstance(o, str)],
                                source=b.get("source", "seen"), checkable=bool(b.get("checkable", True)) and bool(place),
-                               author=why, evidence=turn_id or view.id)
+                               author=why, evidence=turn_id or obs)
             if b.get("answer") is not None:
                 m.log_answer(bid, view.t, p=1.0, value=str(b["answer"]), view=turn_id or view.id)
                 told.append(bid)
@@ -150,15 +157,17 @@ class Writer:
             rec["jev_calls"] += 1
             for bid in new_checkable:
                 m.log_answer(bid, view.t, p=p[bid], view=view.id, model=c.jev_model)
-        for lk in out.get("identity_checks", []):
-            rec.setdefault("pending_links", []).append((ref(lk["object"]), ref(lk["place"]), lk["question"]))
+        for lk in _items(out, "identity_checks", "object", "question"):
+            if ref(lk["object"]):
+                rec.setdefault("pending_links", []).append(
+                    (ref(lk["object"]), ref(lk["place"]) if isinstance(lk.get("place"), str) else None, lk["question"]))
         if turn_id:
             m.db.execute("UPDATE turns SET beliefs=? WHERE id=?", (json.dumps(told), turn_id))
         return created_places
 
     def _keep(self, view, why, places):
         m = self.mem
-        oid = m._id("F")
+        oid = m.next_id("F")
         rgb = depth = None
         if self.image_dir:
             self.image_dir.mkdir(parents=True, exist_ok=True)
@@ -166,11 +175,15 @@ class Writer:
             Path(rgb).write_bytes(view.rgb)
             depth = str(self.image_dir / f"{oid}_depth.png")
             Image.fromarray(np.clip(view.depth * 1000, 0, 65535).astype(np.uint16)).save(depth)
-        m.db.execute("INSERT INTO observations VALUES (?,?,?,?,?,?,?)",
-                     (oid, view.t, json.dumps({"pose": view.pose, "K": view.K}), rgb, depth, ",".join(why),
-                      places[0] if places else None))
-        m._list(places, "observations", view.t, oid)
-        return oid
+        return m.add_observation(oid, view.t, {"pose": view.pose, "K": view.K}, rgb, depth, ",".join(why), places)
+
+
+def _items(out, key, *required):
+    """The author's list `key`, keeping only well-formed items (an LLM can return anything)."""
+    v = out.get(key) if isinstance(out, dict) else None
+    return [x for x in (v if isinstance(v, list) else [])
+            if isinstance(x, dict) and all(x.get(r) not in (None, "") for r in required)
+            and (key != "places" or (isinstance(x["pixel"], list) and len(x["pixel"]) == 2))]
 
 
 class LLMAuthor:

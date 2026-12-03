@@ -53,3 +53,7 @@ class LLM:
                     time.sleep(2 ** attempt)
                     continue
                 raise RuntimeError(f"HTTP {e.code}: {e.read().decode(errors='replace')[:500]}") from None
+            except (urllib.error.URLError, TimeoutError, ConnectionError):
+                if attempt == retries - 1:
+                    raise
+                time.sleep(2 ** attempt)

@@ -94,7 +94,8 @@ class Answerer:
         conf = [s["state"] for s in segs if s["state"] in ("yes", "no")]
         flips = sum(1 for a, b in zip(conf, conf[1:]) if a != b)  # changes across gaps count too
         yes_s = sum(s["end"] - s["start"] for s in segs if s["state"] == "yes")
-        txt = "; ".join(f"{s['state']} {_ts(s['start'])}-{_ts(s['end'])}" for s in segs[-8:])
+        fmt = lambda ss: "; ".join(f"{s['state']} {_ts(s['start'])}-{_ts(s['end'])}" for s in ss)  # noqa: E731
+        txt = fmt(segs) if len(segs) <= 12 else f"{fmt(segs[:3])}; ... {len(segs) - 11} segments ...; {fmt(segs[-8:])}"
         return f"{txt} | yes/no changes: {flips}, time seen yes: {int(yes_s)} s"
 
     def fallback(self, here, tq):
@@ -130,6 +131,8 @@ class Answerer:
     def ground(self, oid, u, v):
         """Lift a pixel of a kept observation to a 3D point through its depth and pose."""
         o = self.mem.db.execute("SELECT * FROM observations WHERE id=?", (oid,)).fetchone()
+        if not o or not o["depth"]:
+            return None
         meta = json.loads(o["pose"])
         from PIL import Image
         depth = np.array(Image.open(o["depth"])).astype(float) / 1000.0

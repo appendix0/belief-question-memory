@@ -51,7 +51,7 @@ class Memory:
         self.th = thresholds
 
     # ---------- writing ----------
-    def _id(self, prefix):
+    def next_id(self, prefix):
         n = self.db.execute("SELECT v FROM meta WHERE k=?", (prefix,)).fetchone()
         n = int(n["v"]) + 1 if n else 1
         self.db.execute("INSERT OR REPLACE INTO meta VALUES (?,?)", (prefix, str(n)))
@@ -62,14 +62,14 @@ class Memory:
             self.db.execute("INSERT OR IGNORE INTO idx VALUES (?,?,?,?)", (a, category, t, record))
 
     def add_anchor(self, kind, name, t, description="", xyz=(None, None, None), radius=None, evidence=None):
-        aid = self._id("P" if kind == "place" else "O")
+        aid = self.next_id("P" if kind == "place" else "O")
         self.db.execute("INSERT INTO anchors VALUES (?,?,?,?,?,?,?,?,?,?)",
                         (aid, kind, name, description, *xyz, radius, t, evidence))
         return aid
 
     def add_belief(self, text, t, place=None, objects=(), source="seen", checkable=True,
                    answer_type="noul", author="llm", evidence=None):
-        bid = self._id("B")
+        bid = self.next_id("B")
         self.db.execute("INSERT INTO beliefs VALUES (?,?,?,?,?,?,?,?,?)",
                         (bid, text, answer_type, source, int(checkable), place, t, author, evidence))
         self._list([place, *objects], "beliefs", t, bid)
@@ -79,27 +79,27 @@ class Memory:
         self.db.execute("INSERT INTO answers VALUES (?,?,?,?,?,?)", (belief, t, p, value, view, model))
 
     def add_event(self, belief, old, new, after_t, by_t, evidence=None):
-        eid = self._id("E")
+        eid = self.next_id("E")
         self.db.execute("INSERT INTO events VALUES (?,?,?,?,?,?,?,?)",
                         (eid, belief, old, new, after_t, by_t, by_t, evidence))
         self._list(self.anchors_of(belief), "events", by_t, eid)
         return eid
 
     def add_identity_link(self, obj, place, t, p, evidence=None):
-        lid = self._id("L")
+        lid = self.next_id("L")
         self.db.execute("INSERT INTO identity_links VALUES (?,?,?,?,?,?)", (lid, obj, place, t, p, evidence))
         self._list([obj, place], "identity_links", t, lid)
         return lid
 
-    def add_observation(self, t, pose, rgb, depth, why, place):
-        oid = self._id("F")
+    def add_observation(self, oid, t, pose, rgb, depth, why, places):
+        """A kept view, listed under the places in it (objects reach it through the records that cite it)."""
         self.db.execute("INSERT INTO observations VALUES (?,?,?,?,?,?,?)",
-                        (oid, t, json.dumps(pose), rgb, depth, why, place))
-        self._list([place], "observations", t, oid)
+                        (oid, t, json.dumps(pose), rgb, depth, why, places[0] if places else None))
+        self._list(places, "observations", t, oid)
         return oid
 
     def add_turn(self, t, speaker, text, anchors=(), beliefs=()):
-        tid = self._id("T")
+        tid = self.next_id("T")
         self.db.execute("INSERT INTO turns VALUES (?,?,?,?,?)", (tid, t, speaker, text, json.dumps(list(beliefs))))
         self._list(anchors, "turns", t, tid)
         return tid
@@ -113,7 +113,8 @@ class Memory:
             "SELECT DISTINCT anchor FROM idx WHERE category='beliefs' AND record=?", (belief,))]
 
     def anchor(self, aid):
-        return dict(self.db.execute("SELECT * FROM anchors WHERE id=?", (aid,)).fetchone())
+        r = self.db.execute("SELECT * FROM anchors WHERE id=?", (aid,)).fetchone()
+        return dict(r) if r else None
 
     def anchors(self, kind=None, until=None):
         q, a = "SELECT * FROM anchors WHERE 1=1", []
@@ -135,8 +136,7 @@ class Memory:
         assert category in CATEGORIES
         if category == "answers":
             return [a for b in self.read(anchor, "beliefs", until) for a in self.answers(b["id"], until, since)]
-        table = {"identity_links": "identity_links"}.get(category, category)
-        q = (f"SELECT r.* FROM idx i JOIN {table} r ON r.id=i.record WHERE i.anchor=? AND i.category=?"
+        q = (f"SELECT r.* FROM idx i JOIN {category} r ON r.id=i.record WHERE i.anchor=? AND i.category=?"
              + (" AND i.t<=?" if until is not None else "") + (" AND i.t>=?" if since is not None else "")
              + " ORDER BY i.t")
         args = [anchor, category] + ([until] if until is not None else []) + ([since] if since is not None else [])
