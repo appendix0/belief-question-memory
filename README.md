@@ -10,10 +10,12 @@ add to a belief, organised as anchor → category → time.
 
 | Folder | Step in the blueprint |
 | --- | --- |
-| `pilot/` | Step 0: Jev calibration on benchmark frames (go / no-go) |
-| `writer/` | Step 1: visibility check, Jev, critic, LLM author → SQLite + images |
-| `answer/` | Step 2: find anchors, read categories, compute, answer |
-| `eval/` | Step 3: scoring and comparison |
+| `pilot/` | Step 0: Jev calibration (go / no-go); 0b: the critic's novelty question |
+| `bqm/store.py` | Memory: anchor → category → time in SQLite; timelines and trails derived on read |
+| `bqm/writer.py` | Step 1: visibility check, Jev, critic, LLM author |
+| `bqm/answer.py` | Step 2: find anchors, read the needed categories, compute, answer |
+| `tests/` | The sketch's worked example replayed through writer and reader (`python -m unittest`) |
+| `eval/` | Step 3: scoring and comparison (after the benchmark's format is known) |
 | `configs/` | Frozen prompts and thresholds (frozen before the questions are opened) |
 | `data/` | Benchmark recordings, local only, never committed |
 | `runs/` | Run outputs, local; pushed to the HF dataset, never committed |
