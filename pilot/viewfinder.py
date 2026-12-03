@@ -67,7 +67,14 @@ def coco_image(s):
     if not f.exists():
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_bytes(urllib.request.urlopen(s["url"], timeout=60).read())
-    return f.read_bytes()
+    b = f.read_bytes()
+    im = Image.open(io.BytesIO(b))
+    if min(im.size) < 280:  # amendment 1: Jev's minimum side
+        k = 280 / min(im.size)
+        buf = io.BytesIO()
+        im.convert("RGB").resize((round(im.width * k), round(im.height * k))).save(buf, "JPEG", quality=95)
+        b = buf.getvalue()
+    return b
 
 
 def coco():

@@ -344,5 +344,12 @@
   "milk carton",
   "juice box",
   "snack bag"
+ ],
+ "amendments": [
+  {
+   "date": "2026-12-03",
+   "change": "COCO images with a side under 280 px (Jev's minimum) are upscaled so the short side is 280 px; all others are sent unchanged.",
+   "why": "the first coco run stopped at HTTP 400 'Invalid image dimensions'; no answers were written or inspected."
+  }
  ]
 }
