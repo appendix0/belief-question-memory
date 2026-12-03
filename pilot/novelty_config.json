@@ -1,0 +1,13 @@
+{
+  "_note": "Step 0b, frozen before its first call: does Jev's critic question ('anything here not in this list?') fire when something is left out? Same NYUv2 sample and seed as step 0.",
+  "n_images": 100,
+  "drop_min_area": 0.05,
+  "statement_template": "A {name} is visible.",
+  "question": "Something clearly visible in this image is not described by any of these statements (ignore walls, floor, ceiling and lighting): {items}",
+  "conditions": {
+    "all_listed": "every labelled class present in the image (any area, the 34 object classes), plus 'Other small objects are visible.' if otherprop covers >= 1%",
+    "one_dropped": "the same list minus one class covering >= 5% of the image: truth is yes"
+  },
+  "threshold": 0.85,
+  "note_on_truth": "all_listed is not a clean negative: unlabelled things can remain. Report separation (AUROC) and recall on one_dropped, not accuracy on all_listed."
+}

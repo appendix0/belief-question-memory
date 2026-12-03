@@ -1,0 +1,165 @@
+"""Replays the sketch's worked example (section 5: one day at the corner desk) through the real
+writer, memory and answer reads. Jev and the LLMs are scripted; geometry is synthetic."""
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from bqm.answer import Answerer  # noqa: E402
+from bqm.store import Memory  # noqa: E402
+from bqm.writer import Config, View, Writer  # noqa: E402
+
+K = [[500, 0, 320], [0, 500, 240], [0, 0, 1]]
+DESK_POSE = np.eye(4).tolist()                       # camera at origin, looking at +z
+ROOM_POSE = (np.eye(4) + np.diag([0, 0, 0, 0])).tolist()
+ROOM_POSE[0][3] = 10.0                              # meeting room: 10 m along x
+DEPTH = np.full((480, 640), 2.0)                    # a surface 2 m ahead
+H = 3600
+
+
+def clock(h, m):
+    return h * H + m * 60
+
+
+class ScriptedJev:
+    """Probabilities by question and time, as in the sketch's table."""
+
+    def __call__(self, questions, view, model):
+        t, out = view.t, {}
+        for k, q in questions.items():
+            s = q["instructions"]
+            if k == "__novel__":
+                out[k] = 0.95 if t in (clock(2, 40), clock(13, 10)) else 0.05
+            elif "second headset" in s:
+                out[k] = 0.93
+            elif "monitor is on" in s:
+                out[k] = 0.08
+            elif "Headset A" in s and "corner desk" in s:
+                out[k] = 0.97 if t < clock(11, 0) else 0.04
+            elif "is headset A" in s:
+                out[k] = 0.70
+            else:
+                raise AssertionError(s)
+        return out, {}
+
+
+class ScriptedAuthor:
+    def __init__(self):
+        self.calls = []
+
+    def write(self, why, view, ctx, turn=None):
+        self.calls.append((why, view.t))
+        if view.t == clock(2, 40):
+            return {"places": [{"key": "p1", "name": "corner desk", "pixel": [320, 240]}],
+                    "objects": [{"key": "o1", "name": "headset A", "description": "white over-ear headset"}],
+                    "beliefs": [
+                        {"text": "Headset A is on the corner desk.", "place": "p1", "objects": ["o1"]},
+                        {"text": "There is a second headset on the corner desk.", "place": "p1"},
+                        {"text": "The monitor is on.", "place": "p1"}]}
+        if why == "turn":
+            o1 = next(o["id"] for o in ctx["known_objects"] if o["name"] == "headset A")
+            return {"beliefs": [{"text": "Who owns headset A?", "objects": [o1], "source": "told",
+                                 "checkable": False, "answer": "user"}],
+                    "mentions": [o1, "P1"]}
+        if view.t == clock(13, 10):
+            o1 = next(o["id"] for o in ctx["known_objects"] if o["name"] == "headset A")
+            return {"places": [{"key": "p2", "name": "meeting room table", "pixel": [320, 240]}],
+                    "identity_checks": [{"object": o1, "place": "p2",
+                                         "question": "The white headset on this table is headset A."}]}
+        return {}
+
+
+class FakeLLM:
+    def __init__(self, find):
+        self.find, self.last = find, None
+
+    def json(self, system, text, images=()):
+        if system.startswith("You route"):
+            return self.find
+        self.last = text
+        return {"answer": "ok", "cites": []}
+
+
+class WorkedExample(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.mem = Memory(Path(cls.tmp.name) / "m.sqlite", gap_s=120)  # views here are 60 s apart
+        cls.author = ScriptedAuthor()
+        w = Writer(cls.mem, cls.author, Config(safety_net_s=H), image_dir=Path(cls.tmp.name) / "img",
+                   jev=ScriptedJev())
+
+        def view(t, pose=DESK_POSE):
+            return View(id=f"v{t}", t=t, rgb=b"\xff\xd8jpeg", depth=DEPTH, K=K, pose=pose)
+
+        cls.recs = [w.process(view(clock(2, 40)))]
+        cls.recs += [w.process(view(clock(2, 40) + 60 * i)) for i in range(1, 11)]   # 02:41-02:50
+        cls.recs.append(w.process(view(clock(2, 52)),
+                                  turn={"text": "The headset next to the monitor is mine."}))
+        cls.recs += [w.process(view(clock(11, 29) + 60 * i)) for i in range(3)]     # 11:29-11:31
+        cls.recs.append(w.process(view(clock(13, 10), ROOM_POSE)))
+
+    def test_anchors_and_beliefs(self):
+        s = self.mem.stats()
+        self.assertEqual(s["anchors"], 3)          # corner desk, headset A, meeting room table
+        self.assertEqual(s["beliefs"], 4)          # Q1-Q3 seen, Q4 told
+
+    def test_author_called_only_when_new_or_told(self):
+        self.assertEqual([w for w, _ in self.author.calls], ["new", "turn", "new"])
+
+    def test_event_window(self):
+        ev = self.mem.db.execute("SELECT * FROM events").fetchall()
+        self.assertEqual(len(ev), 1)
+        e = ev[0]
+        self.assertEqual((e["old"], e["new"]), ("yes", "no"))
+        self.assertEqual(e["after_t"], clock(2, 52))   # last confident "yes": the 02:52 view re-checked Q1
+        self.assertEqual(e["by_t"], clock(11, 29))     # first confident "no"
+
+    def test_observations_kept_only_when_needed(self):
+        why = [r["why"] for r in self.mem.db.execute("SELECT why FROM observations ORDER BY t")]
+        self.assertEqual(why, ["new", "referent", "after,safety net", "new"])   # the revisit is also past the safety-net interval
+        self.assertEqual(len(self.recs), 16)                          # 16 views, 4 kept
+
+    def test_identity_link(self):
+        l = self.mem.db.execute("SELECT * FROM identity_links").fetchone()
+        self.assertAlmostEqual(l["p"], 0.70)
+        self.assertEqual(l["t"], clock(13, 10))
+
+    def test_categories_under_headset(self):
+        o1 = self.mem.db.execute("SELECT id FROM anchors WHERE name='headset A'").fetchone()["id"]
+        cats = {r["category"] for r in self.mem.db.execute("SELECT category FROM idx WHERE anchor=?", (o1,))}
+        self.assertEqual(cats, {"beliefs", "events", "identity_links", "turns"})
+        trail = self.mem.trail(o1)
+        self.assertEqual([r["kind"] for r in trail], ["event", "identity_link"])
+
+    def test_timeline(self):
+        q1 = self.mem.db.execute("SELECT id FROM beliefs WHERE text LIKE 'Headset A%'").fetchone()["id"]
+        segs = [(s["state"], s["start"], s["end"]) for s in self.mem.timeline(q1)]
+        self.assertEqual(segs, [("yes", clock(2, 40), clock(2, 52)), ("not seen", clock(2, 52), clock(11, 29)),
+                                ("no", clock(11, 29), clock(11, 31))])
+
+    def test_no_future_reads(self):
+        o1 = self.mem.db.execute("SELECT id FROM anchors WHERE name='headset A'").fetchone()["id"]
+        self.assertEqual(self.mem.read(o1, "events", until=clock(11, 0)), [])
+        self.assertEqual(len(self.mem.read(o1, "events", until=clock(11, 29))), 1)
+
+    def test_where_is_my_headset_reads(self):
+        o1 = self.mem.db.execute("SELECT id FROM anchors WHERE name='headset A'").fetchone()["id"]
+        llm = FakeLLM({"anchors": [o1], "categories": ["events", "identity_links", "answers"]})
+        a = Answerer(self.mem, llm, ROOT / "configs/answer_prompt.md")
+        r = a.answer("Where's my headset?", clock(15, 0))
+        mem_text = __import__("json").loads(llm.last)["memory"]
+        self.assertIn("went yes -> no, after 172:00, by 689:00", mem_text)   # 02:52, 11:29 as mm:ss
+        self.assertIn("p = 0.70", mem_text)
+        self.assertIn("Who owns headset A?", mem_text)
+        self.assertIn("now: user", mem_text)
+        self.assertIn("yes/no changes: 1", mem_text)
+        self.assertEqual(r["_read"]["anchors"], [o1])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
