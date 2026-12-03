@@ -1,0 +1,9 @@
+# Benchmark recordings are not ours to redistribute; run outputs go to Hugging Face.
+data/
+runs/
+*.sqlite
+*.db
+.env
+__pycache__/
+*.pyc
+.venv/
