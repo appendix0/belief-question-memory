@@ -54,7 +54,8 @@ class Writer:
     image_dir: Path = None
     jev: object = jev_call
     log: list = field(default_factory=list)
-    dismissed: list = field(default_factory=list)   # (kind, camera xyz): probe fired, author found nothing
+    dismissed: list = field(default_factory=list)   # (kind, camera xyz): probe fired, author created nothing new
+    pending: dict = field(default_factory=dict)     # belief -> (old, old_t, new, first_t): a change seen once
 
     def _visible(self, xyz, view):
         c = self.cfg
@@ -78,7 +79,9 @@ class Writer:
             p, _ = self.jev(qs, view, c.jev_model)
             rec["jev_calls"] += 1
         cam = np.asarray(view.pose, float)[:3, 3]
-        covered = {m.anchor(a)["kind"] for a in in_view} - {None}
+        # A kind is covered when one of its objects has a point inside this frame, even if hidden or at the edge.
+        covered = {a["kind"] for a in m.anchors() if a["kind"] and (a["id"] in in_view or any(
+            self._pixel_of(pt, view) for pt in m.subject_points(a["id"])))}
         rec["probes_yes"] = [k for q, k in probes.items() if p[q] >= c.yes]
         rec["uncovered"] = [k for k in rec["probes_yes"] if k not in covered and not any(
             d == k and np.linalg.norm(cam - x) <= c.dismiss_m for d, x in self.dismissed)]
@@ -86,12 +89,20 @@ class Writer:
         # Critic: decide everything to write, keep the observation, then write citing it.
         keep, call = set(), []
         for b in seen:
-            old, old_t = m.current(b["id"])
-            m.log_answer(b["id"], view.t, p=p[b["id"]], view=view.id, model=c.jev_model)
-            new = m.state(p[b["id"]])
-            if new in ("yes", "no") and old in ("yes", "no") and new != old:
-                rec["events"].append((b["id"], old, new, old_t, view.t))
-                keep.add("after")
+            bid = b["id"]
+            old, old_t = m.current(bid)
+            m.log_answer(bid, view.t, p=p[bid], view=view.id, model=c.jev_model)
+            new = m.state(p[bid])
+            pend = self.pending.get(bid)
+            if pend:   # a change seen once: a second view decides
+                if new == pend[2]:
+                    rec["events"].append((bid, pend[0], new, pend[1], pend[3]))   # by = the first view of it
+                    keep.add("after")
+                    del self.pending[bid]
+                elif new == pend[0]:
+                    del self.pending[bid]   # one view only: not an event
+            elif new in ("yes", "no") and old in ("yes", "no") and new != old:
+                self.pending[bid] = (old, old_t, new, view.t)
         if rec["uncovered"]:
             keep.add("new")
             call.append("new")
@@ -110,8 +121,8 @@ class Writer:
             touched = self._author(view, "+".join(call), seen, in_view, rec, obs, turn=turn)
             if obs:
                 m._list(touched, "observations", view.t, obs)
-            found = {m.anchor(a)["kind"] for a in touched}
-            rec["dismissed"] = [k for k in rec["uncovered"] if k not in found]
+            found = {m.anchor(a)["kind"] for a in rec.get("created", [])}
+            rec["dismissed"] = [k for k in rec["uncovered"] if k not in found]   # nothing new of that kind here
             self.dismissed += [(k, cam) for k in rec["dismissed"]]
         for bid, old, new, old_t, t in rec["events"]:
             m.add_event(bid, old, new, old_t, t, evidence=obs)

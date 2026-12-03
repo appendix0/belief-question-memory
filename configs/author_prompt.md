@@ -37,9 +37,13 @@ Belief-questions
   (the desk it is on). It is filed under all of them.
 - "pixel": [u, v] in this image, on the subject object itself, where it is solid (not on a
   thin edge, not on a screen reflection, not at the image border).
-- Write beliefs for presence (object on/at something), state (open/closed, on/off,
-  empty/full) and count, for what a person might later ask about. Two or three beliefs per
-  object are enough. Do not repeat a belief that already exists.
+- Write beliefs for presence (object on/at something) and state (open/closed, on/off,
+  empty/full), for what a person might later ask about. Two or three beliefs per object are
+  enough. Do not repeat a belief that already exists.
+- Every belief must be checkable from any side its point is seen from. "The laptop is open"
+  is; "the laptop screen is on" is not (from behind, the screen cannot be seen).
+- One object per belief: no counts or claims over several objects ("two laptops on the
+  desk", "three cups"). Write one presence belief per object instead.
 - Beliefs no camera can check (ownership, purpose, names) come from what people say: give
   no pixel, set "source": "told", and give the "answer".
 

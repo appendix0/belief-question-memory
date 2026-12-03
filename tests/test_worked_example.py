@@ -122,7 +122,7 @@ class WorkedExample(unittest.TestCase):
             self.assertEqual(sorted(r["probes_yes"]), ["headset", "tv"])
             self.assertEqual(r["uncovered"], [])
         self.assertEqual(self.recs[-1]["uncovered"], ["headset"])
-        self.assertEqual(self.recs[-1]["dismissed"], [])     # the author linked it to headset A
+        self.assertEqual(self.recs[-1]["dismissed"], ["headset"])   # linked to headset A, nothing new: quiet here
 
     def test_author_sees_where_known_objects_are(self):
         known = {o["name"]: o for o in self.author.ctx["known_objects"]}     # context of the last call (13:10)
@@ -152,8 +152,9 @@ class WorkedExample(unittest.TestCase):
 
     def test_observations_kept_only_when_needed(self):
         why = [r["why"] for r in self.mem.db.execute("SELECT why FROM observations ORDER BY t")]
-        self.assertEqual(why, ["new,safety net", "referent", "after,safety net", "new"])   # the revisit is also past the safety-net interval
-        self.assertEqual(len(self.recs), 16)                          # 16 views, 4 kept
+        # the change is confirmed by a second view (11:30); the event still dates from 11:29
+        self.assertEqual(why, ["new,safety net", "referent", "safety net", "after", "new"])   # the revisit is also past the safety-net interval
+        self.assertEqual(len(self.recs), 16)                          # 16 views, 5 kept
 
     def test_identity_link(self):
         l = self.mem.db.execute("SELECT * FROM identity_links").fetchone()

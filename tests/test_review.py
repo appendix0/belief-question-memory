@@ -174,6 +174,13 @@ class Probes(unittest.TestCase):
         w.author, w.jev, self.w = author, self.Jev(yes), w
         return w.process(View(f"v{t}", t, b"", DEPTH, K, pose))
 
+    def test_hidden_point_in_frame_still_covers(self):
+        a = self.Author()
+        blocked = np.full((480, 640), 1.0)                                # something in front of the mug's point
+        w = Writer(self.m, a, Config(probe_kinds=("cup",)), jev=self.Jev(["cup"]))
+        r = w.process(View("v", 1.0, b"", blocked, K, DESK_POSE))
+        self.assertEqual((r["beliefs"], r["uncovered"], a.calls), ([], [], []))
+
     def test_covered_kind_is_quiet(self):
         a = self.Author()
         r = self.run_view(["cup"], a)
@@ -198,6 +205,38 @@ class Probes(unittest.TestCase):
         far = np.eye(4)
         far[0, 3] = 5.0                                                   # 5 m away: it may be a real bear
         self.assertEqual(self.run_view(["bear"], a2, t=3.0, pose=far.tolist())["uncovered"], ["bear"])
+
+
+class TwoViewChange(unittest.TestCase):
+    """An event needs two views that agree; a one-view blip is only a logged answer."""
+
+    def run_ps(self, ps):
+        with tempfile.TemporaryDirectory() as d:
+            m = Memory(Path(d) / "m.sqlite")
+            o = m.add_anchor("door", 0.0)
+            m.add_observation("F0", 0.0, {}, None, None, "seed", [o])
+            m.add_belief("The door is open.", 0.0, objects=[o], point=(0.0, 0.0, 2.0))
+            class J:
+                def __call__(self, qs, view, model):
+                    return {k: ps[int(view.t)] for k in qs}, {}
+            class A:
+                def write(self, *a, **k):
+                    return {}
+            w = Writer(m, A(), Config(safety_net_s=1e9), jev=J())
+            for t in range(len(ps)):
+                w.process(View(f"v{t}", float(t), b"", DEPTH, K, DESK_POSE))
+            return [dict(r) for r in m.db.execute("SELECT * FROM events")]
+
+    def test_blip_is_not_an_event(self):
+        self.assertEqual(self.run_ps([0.95, 0.95, 0.05, 0.95, 0.95]), [])
+
+    def test_unsure_between_does_not_cancel(self):
+        ev = self.run_ps([0.95, 0.05, 0.5, 0.05])
+        self.assertEqual([(e["old"], e["new"], e["after_t"], e["by_t"]) for e in ev], [("yes", "no", 0.0, 1.0)])
+
+    def test_two_views_make_an_event(self):
+        ev = self.run_ps([0.95, 0.95, 0.05, 0.05])
+        self.assertEqual([(e["old"], e["new"], e["after_t"], e["by_t"]) for e in ev], [("yes", "no", 1.0, 2.0)])
 
 
 if __name__ == "__main__":
