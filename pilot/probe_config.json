@@ -1,0 +1,17 @@
+{
+  "_note": "Step 0c, frozen before its first call: replace the critic's novelty question with probe questions. Jev answers one atomic presence question per object kind; code finds kinds that are present but not covered by the beliefs in view. Same 98 images and same dropped class as step 0b (same seed rule).",
+  "probe_template": "A {name} is visible in this image.",
+  "vocabulary": "the 34 object classes of pilot/config.json",
+  "conditions": {
+    "all_listed": "covered = every class present (any area); truth: nothing new",
+    "one_dropped": "covered = the same minus the dropped class (>= 5% of the image); truth: something new"
+  },
+  "score": "max probability over probes NOT covered; fires if >= threshold",
+  "covered_rules": {
+    "strict": "a probe is covered only if its own class is covered",
+    "group": "a probe is also covered if any class in its confusion group (pilot/config.json) is covered"
+  },
+  "threshold": 0.85,
+  "compare_with": "step 0b: AUROC 0.612, recall at 0.85 = 0.061, fires on all_listed at 0.85 = 0.031",
+  "note_on_truth": "all_listed is not a clean negative: unlabelled or mislabelled things can remain."
+}
