@@ -1,0 +1,19 @@
+{
+  "_note": "Frozen before the first Jev call. Proxy pilot on NYU Depth v2 (labelled test split) until benchmark recordings are available. Go bars are the blueprint's proposed bars; Roy has not yet fixed them.",
+  "dataset": "wyrx/NYUDepthv2_seg test split (654 images, 40 classes, label value = class index + 1, 0 = unlabelled)",
+  "seed": 20261203,
+  "n_images": 150,
+  "positives_per_image": 3,
+  "negatives_per_image": 3,
+  "positive_min_area": 0.01,
+  "question_template": "A {name} is visible in this image.",
+  "model": "jev-latest",
+  "jpeg_quality": 90,
+  "thresholds": {"confident_yes": 0.85, "confident_no": 0.15},
+  "go_bars": {"ece_max": 0.10, "confident_accuracy_min": 0.90},
+  "classes": ["cabinet", "bed", "chair", "sofa", "table", "door", "window", "bookshelf", "picture", "counter", "blinds", "desk", "shelves", "curtain", "dresser", "pillow", "mirror", "floor mat", "clothes", "books", "refrigerator", "television", "paper", "towel", "shower curtain", "box", "whiteboard", "person", "night stand", "toilet", "sink", "lamp", "bathtub", "bag"],
+  "label_names": ["wall", "floor", "cabinet", "bed", "chair", "sofa", "table", "door", "window", "bookshelf", "picture", "counter", "blinds", "desk", "shelves", "curtain", "dresser", "pillow", "mirror", "floor mat", "clothes", "ceiling", "books", "refrigerator", "television", "paper", "towel", "shower curtain", "box", "whiteboard", "person", "night stand", "toilet", "sink", "lamp", "bathtub", "bag", "otherstructure", "otherfurniture", "otherprop"],
+  "confusion_groups": [["table", "desk", "counter"], ["cabinet", "bookshelf", "shelves", "dresser", "night stand"], ["window", "blinds", "curtain", "shower curtain"], ["picture", "mirror", "whiteboard", "television"], ["towel", "clothes", "pillow"], ["paper", "books", "box"]],
+  "_negatives_rule": "A negative is a class with zero pixels whose confusion group has zero pixels in total. Classes present below positive_min_area are not asked.",
+  "latency_probe": {"n_images": 10, "question_counts": [1, 5, 20, 34]}
+}
