@@ -49,10 +49,11 @@ class LLM:
                 self.usage["output_tokens"] += u.get("completion_tokens", 0)
                 return json.loads(out["choices"][0]["message"]["content"])
             except urllib.error.HTTPError as e:
-                if e.code in (429, 500, 502, 503) and attempt < retries - 1:
-                    time.sleep(2 ** attempt)
+                err = e.read().decode(errors="replace")
+                if e.code in (429, 500, 502, 503) and "insufficient_quota" not in err and attempt < retries - 1:
+                    time.sleep(2 ** attempt)  # rate limits clear by waiting; an empty balance does not
                     continue
-                raise RuntimeError(f"HTTP {e.code}: {e.read().decode(errors='replace')[:500]}") from None
+                raise RuntimeError(f"HTTP {e.code}: {err[:500]}") from None
             except (urllib.error.URLError, TimeoutError, ConnectionError):
                 if attempt == retries - 1:
                     raise

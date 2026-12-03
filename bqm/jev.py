@@ -17,8 +17,9 @@ def _key():
     for env in (Path(__file__).parent.parent / ".env", Path.home() / "jev/.env"):
         if env.exists():
             for line in env.read_text().splitlines():
-                if line.startswith("TYPESAFE_API_KEY=") and line.split("=", 1)[1].strip():
-                    return line.split("=", 1)[1].strip()
+                v = line.split("=", 1)[1].split("#")[0].strip() if line.startswith("TYPESAFE_API_KEY=") else ""
+                if v:  # a blank value (or only a comment, as in .env.example) falls through to ~/jev/.env
+                    return v
     raise RuntimeError("TYPESAFE_API_KEY not set")
 
 
