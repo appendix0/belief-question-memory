@@ -22,14 +22,15 @@ def project(xyz, K, pose):
     return K[0][0] * c[0] / c[2] + K[0][2], K[1][1] * c[1] / c[2] + K[1][2], c[2]
 
 
-def visible(xyz, radius, depth, K, pose, max_range=6.0, occlusion_tol=0.3):
-    """A place is in view: its centre projects into the image, is in range, and is not behind closer depth."""
+def visible(xyz, radius, depth, K, pose, max_range=6.0, occlusion_tol=0.3, margin=0):
+    """A point is in view: it projects into the image (at least `margin` px from the edge), is in range,
+    and is not behind closer depth."""
     p = project(xyz, K, pose)
     if p is None:
         return False
     u, v, z = p
     h, w = depth.shape
-    if not (0 <= u < w and 0 <= v < h) or z > max_range:
+    if not (margin <= u < w - margin and margin <= v < h - margin) or z > max_range:
         return False
     d = _window(depth, u, v)
     d = d[d > 0]

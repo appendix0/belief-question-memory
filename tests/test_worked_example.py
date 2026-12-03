@@ -32,9 +32,7 @@ class ScriptedJev:
         t, out = view.t, {}
         for k, q in questions.items():
             s = q["instructions"]
-            if k == "__novel__":
-                out[k] = 0.95 if t in (clock(2, 40), clock(13, 10)) else 0.05
-            elif "second headset" in s:
+            if "second headset" in s:
                 out[k] = 0.93
             elif "monitor is on" in s:
                 out[k] = 0.08
@@ -53,22 +51,21 @@ class ScriptedAuthor:
 
     def write(self, why, view, ctx, turn=None):
         self.calls.append((why, view.t))
+        self.ctx = ctx
         if view.t == clock(2, 40):
-            return {"places": [{"key": "p1", "name": "corner desk", "pixel": [320, 240]}],
-                    "objects": [{"key": "o1", "name": "headset A", "description": "white over-ear headset"}],
+            return {"objects": [{"key": "d", "name": "corner desk"},
+                                {"key": "o1", "name": "headset A", "description": "white over-ear headset"},
+                                {"key": "m", "name": "monitor"}],
                     "beliefs": [
-                        {"text": "Headset A is on the corner desk.", "place": "p1", "objects": ["o1"]},
-                        {"text": "There is a second headset on the corner desk.", "place": "p1"},
-                        {"text": "The monitor is on.", "place": "p1"}]}
+                        {"text": "Headset A is on the corner desk.", "objects": ["o1", "d"], "pixel": [300, 260]},
+                        {"text": "There is a second headset on the corner desk.", "objects": ["d"], "pixel": [360, 260]},
+                        {"text": "The monitor is on.", "objects": ["m"], "pixel": [320, 150]}]}
+        o1 = next(o["id"] for o in ctx["known_objects"] if o["name"] == "headset A")
         if why == "turn":
-            o1 = next(o["id"] for o in ctx["known_objects"] if o["name"] == "headset A")
-            return {"beliefs": [{"text": "Who owns headset A?", "objects": [o1], "source": "told",
-                                 "checkable": False, "answer": "user"}],
-                    "mentions": [o1, "P1"]}
+            return {"beliefs": [{"text": "Who owns headset A?", "objects": [o1], "source": "told", "answer": "user"}],
+                    "mentions": [o1]}
         if view.t == clock(13, 10):
-            o1 = next(o["id"] for o in ctx["known_objects"] if o["name"] == "headset A")
-            return {"places": [{"key": "p2", "name": "meeting room table", "pixel": [320, 240]}],
-                    "identity_checks": [{"object": o1, "place": "p2",
+            return {"identity_checks": [{"object": o1, "pixel": [320, 240],
                                          "question": "The white headset on this table is headset A."}]}
         return {}
 
@@ -105,11 +102,30 @@ class WorkedExample(unittest.TestCase):
 
     def test_anchors_and_beliefs(self):
         s = self.mem.stats()
-        self.assertEqual(s["anchors"], 3)          # corner desk, headset A, meeting room table
+        self.assertEqual(s["anchors"], 3)          # corner desk, headset A, monitor: objects only
         self.assertEqual(s["beliefs"], 4)          # Q1-Q3 seen, Q4 told
 
-    def test_author_called_only_when_new_or_told(self):
-        self.assertEqual([w for w, _ in self.author.calls], ["new", "turn", "new"])
+    def test_author_called_only_when_needed(self):
+        # new: no belief point in view (02:40, meeting room); turn; safety net at the 11:29 revisit
+        self.assertEqual([w for w, _ in self.author.calls], ["new", "turn", "safety net", "new"])
+
+    def test_author_sees_where_known_objects_are(self):
+        known = {o["name"]: o for o in self.author.ctx["known_objects"]}     # context of the last call (13:10)
+        self.assertFalse(known["headset A"]["in_view"])
+        self.assertIsNone(known["headset A"]["pixel"])                    # the desk is 10 m away
+
+    def test_each_belief_has_its_point_and_subject(self):
+        rows = {r["text"]: r for r in self.mem.db.execute("SELECT * FROM beliefs")}
+        q1 = rows["Headset A is on the corner desk."]
+        o1 = self.mem.db.execute("SELECT id FROM anchors WHERE name='headset A'").fetchone()["id"]
+        self.assertEqual(q1["subject"], o1)
+        self.assertAlmostEqual(q1["z"], 2.0)                               # lifted through depth and pose
+        self.assertIsNone(rows["Who owns headset A?"]["x"])               # told: no point, never asked by Jev
+
+    def test_area_is_a_radius_search(self):
+        names = lambda ids: sorted(self.mem.anchor(a)["name"] for a in ids)  # noqa: E731
+        self.assertEqual(names(self.mem.anchors_near([0, 0, 2], 1.0)), ["corner desk", "headset A", "monitor"])
+        self.assertEqual(names(self.mem.anchors_near([10, 0, 2], 1.0)), ["headset A"])   # via its sighting
 
     def test_event_window(self):
         ev = self.mem.db.execute("SELECT * FROM events").fetchall()
@@ -132,7 +148,7 @@ class WorkedExample(unittest.TestCase):
     def test_categories_under_headset(self):
         o1 = self.mem.db.execute("SELECT id FROM anchors WHERE name='headset A'").fetchone()["id"]
         cats = {r["category"] for r in self.mem.db.execute("SELECT category FROM idx WHERE anchor=?", (o1,))}
-        self.assertEqual(cats, {"beliefs", "events", "identity_links", "turns"})
+        self.assertEqual(cats, {"beliefs", "events", "identity_links", "observations", "turns"})
         trail = self.mem.trail(o1)
         self.assertEqual([r["kind"] for r in trail], ["event", "identity_link"])
 

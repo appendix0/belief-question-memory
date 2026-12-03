@@ -11,15 +11,16 @@ import numpy as np
 from . import geometry
 
 FIND_SYSTEM = """You route a question to a robot's memory. The memory is a library: one book per
-anchor (a place or an object). Each book has chapters (categories), each in time order:
+anchor (an object: a headset, a desk, a door). Each book has chapters (categories), each in time order:
 beliefs (belief-questions and meaning told by people), answers (the vision model's answers over
 time, read as timelines), events (changes of a belief, with a time window), identity_links
-(sightings judged to be a known object), observations (kept camera images, places only),
+(sightings judged to be the object), observations (kept camera images showing the object),
 turns (what people said). Pick the anchors the question is about (match names, descriptions and
-belief text; "my headset" finds the headset through an ownership belief) and the categories it needs:
+belief text; "my headset" finds the headset through an ownership belief; "here" means the anchors
+listed in "near_robot") and the categories it needs:
 - is it there now / when did it change: answers (+ events)
 - where is X / where has it been: events, identity_links (+ answers)
-- what happened here / what changed: events (+ answers)
+- what happened here / on that desk / what changed: events (+ answers)
 - what did someone say: turns, beliefs
 - how many times / how long: answers, events
 - nothing fits: observations
@@ -31,8 +32,8 @@ def _ts(t):
 
 
 class Answerer:
-    def __init__(self, mem, llm, answer_prompt_path, max_images=6):
-        self.mem, self.llm, self.max_images = mem, llm, max_images
+    def __init__(self, mem, llm, answer_prompt_path, max_images=6, near_m=2.0):
+        self.mem, self.llm, self.max_images, self.near_m = mem, llm, max_images, near_m
         self.system = Path(answer_prompt_path).read_text()
 
     def catalogue(self, tq):
@@ -40,7 +41,7 @@ class Answerer:
         out = []
         for a in m.anchors(until=tq):
             bs = [b["text"] for b in m.read(a["id"], "beliefs", tq)]
-            out.append({"id": a["id"], "kind": a["kind"], "name": a["name"],
+            out.append({"id": a["id"], "name": a["name"],
                         "description": a["description"], "beliefs": bs[:12]})
         return out
 
@@ -49,7 +50,7 @@ class Answerer:
         if not cat:
             return [], []
         r = self.llm.json(FIND_SYSTEM, json.dumps({"question": question, "earlier_turns": history,
-                                                   "robot_is_at": here, "anchors": cat}, ensure_ascii=False))
+                                                   "near_robot": here, "anchors": cat}, ensure_ascii=False))
         ids = {a["id"] for a in cat}
         return [a for a in r.get("anchors", []) if a in ids], [c for c in r.get("categories", [])]
 
@@ -59,14 +60,14 @@ class Answerer:
         cats = set(categories) | {"beliefs"}
         for aid in anchors:
             a = m.anchor(aid)
-            lines.append(f"\n## {a['kind']} {aid}: {a['name']} ({a['description']})")
+            lines.append(f"\n## {aid}: {a['name']} ({a['description']})")
             for b in m.read(aid, "beliefs", tq):
                 cur, cur_t = m.current(b["id"], tq)
                 line = f"- belief {b['id']}: \"{b['text']}\" [{b['source']}] now: {cur or 'unknown'}"
                 if cur_t is not None:
                     line += f" (last confident {_ts(cur_t)})"
                 lines.append(line)
-                if "answers" in cats and b["checkable"]:
+                if "answers" in cats and b["x"] is not None:
                     lines.append("  timeline: " + self.compute(b["id"], tq))
             if "events" in cats:
                 for e in m.read(aid, "events", tq):
@@ -75,13 +76,14 @@ class Answerer:
                     evidence.append(e["evidence"])
             if "identity_links" in cats:
                 for l in m.read(aid, "identity_links", tq):
-                    lines.append(f"- identity link {l['id']}: object {l['object']} seen at place {l['place']} "
+                    at = f" at ({l['x']:.1f}, {l['y']:.1f}, {l['z']:.1f}) m" if l["x"] is not None else ""
+                    lines.append(f"- identity link {l['id']}: object {l['object']} seen{at} "
                                  f"at {_ts(l['t'])}, p = {l['p']:.2f}; observation {l['evidence']}")
                     evidence.append(l["evidence"])
             if "turns" in cats:
                 for t in m.read(aid, "turns", tq):
                     lines.append(f"- turn {t['id']} at {_ts(t['t'])}, {t['speaker']}: \"{t['text']}\"")
-            if "observations" in cats and a["kind"] == "place":
+            if "observations" in cats:
                 obs = m.read(aid, "observations", tq)
                 for o in obs:
                     lines.append(f"- observation {o['id']} at {_ts(o['t'])} ({o['why']})")
@@ -98,17 +100,20 @@ class Answerer:
         txt = fmt(segs) if len(segs) <= 12 else f"{fmt(segs[:3])}; ... {len(segs) - 11} segments ...; {fmt(segs[-8:])}"
         return f"{txt} | yes/no changes: {flips}, time seen yes: {int(yes_s)} s"
 
-    def fallback(self, here, tq):
-        """No record covers the question: the kept observations where the robot is, by time."""
+    def fallback(self, anchors, tq):
+        """No record covers the question: the kept observations of these objects, by time."""
         obs = []
-        for pid in here:
-            obs += self.mem.read(pid, "observations", tq)
+        for aid in anchors:
+            obs += self.mem.read(aid, "observations", tq)
         obs = sorted({o["id"]: o for o in obs}.values(), key=lambda o: o["t"])
         return "\n".join(f"- observation {o['id']} at {_ts(o['t'])} ({o['why']})" for o in obs), \
             [o["id"] for o in obs[-self.max_images:]]
 
-    def answer(self, question, tq, history=(), here=()):
-        anchors, cats = self.find(question, tq, list(history), list(here))
+    def answer(self, question, tq, history=(), at=None):
+        """at: the robot's position (default: its last pose at tq). "Here" = objects within near_m of it."""
+        at = self.mem.robot_position(tq) if at is None else at
+        here = self.mem.anchors_near(at, self.near_m, tq) if at is not None else []
+        anchors, cats = self.find(question, tq, list(history), here)
         text, ev = self.read(anchors, cats, tq) if anchors else ("", [])
         if not text.strip():
             text, ev = self.fallback(here, tq)
@@ -119,12 +124,12 @@ class Answerer:
                 imgs.append(Path(o["rgb"]).read_bytes())
                 ids.append(oid)
         prompt = json.dumps({"question": question, "asked_at": _ts(tq), "earlier_turns": list(history),
-                             "robot_is_at": list(here), "images_in_order": ids, "memory": text},
+                             "objects_near_robot": list(here), "images_in_order": ids, "memory": text},
                             ensure_ascii=False)
         r = self.llm.json(self.system, prompt, images=imgs)
         if r.get("not_covered") and not r.get("_fallback"):
             # Sketch 4.3 step 4: no record covers the question -> read the kept observations directly.
-            text2, ev2 = self.fallback(list(here) + [a for a in anchors if a.startswith("P")], tq)
+            text2, ev2 = self.fallback(list(dict.fromkeys(list(anchors) + here)), tq)
             if ev2:
                 imgs, ids = [], []
                 for oid in ev2[-self.max_images:]:
@@ -133,8 +138,8 @@ class Answerer:
                         imgs.append(Path(o["rgb"]).read_bytes())
                         ids.append(oid)
                 prompt = json.dumps({"question": question, "asked_at": _ts(tq), "earlier_turns": list(history),
-                                     "robot_is_at": list(here), "images_in_order": ids,
-                                     "memory": text + "\n\nKept observations of these places:\n" + text2},
+                                     "objects_near_robot": list(here), "images_in_order": ids,
+                                     "memory": text + "\n\nKept observations of these objects:\n" + text2},
                                     ensure_ascii=False)
                 r = self.llm.json(self.system, prompt, images=imgs)
                 r["_fallback"] = True

@@ -2,7 +2,8 @@
 
 Private. A first test of belief-question memory: beliefs stored as typed questions,
 re-answered by Jev on every view, with a critic that keeps only views that change or
-add to a belief, organised as anchor → category → time.
+add to a belief, organised as object → category → time. Each camera-checkable belief has its own 3D point
+and is asked only when that point is in view.
 
 - Run outputs: https://huggingface.co/datasets/Appendix0/belief-question-memory-runs
 
@@ -10,10 +11,11 @@ add to a belief, organised as anchor → category → time.
 
 | Folder | Step in the blueprint |
 | --- | --- |
-| `pilot/` | Step 0: Jev calibration (go / no-go); 0b: the critic's novelty question |
-| `bqm/store.py` | Memory: anchor → category → time in SQLite; timelines and trails derived on read |
-| `bqm/writer.py` | Step 1: visibility check, Jev, critic, LLM author |
+| `pilot/` | Step 0: Jev calibration (go / no-go); 0b: the critic's novelty question (failed; dropped) |
+| `bqm/store.py` | Memory: object → category → time in SQLite; timelines, trails and areas derived on read |
+| `bqm/writer.py` | Step 1: visibility check per belief point, Jev, critic, LLM author |
 | `bqm/answer.py` | Step 2: find anchors, read the needed categories, compute, answer |
+| `demo/` | The writing process on a real RGB-D walk (TUM freiburg1_room) |
 | `tests/` | The sketch's worked example replayed through writer and reader (`python -m unittest`) |
 | `eval/` | Step 3: scoring and comparison (after the benchmark's format is known) |
 | `configs/` | Frozen prompts and thresholds (frozen before the questions are opened) |

@@ -1,10 +1,11 @@
 """Demonstration: the writing process on a real RGB-D walk (TUM RGB-D freiburg1_room), at 1 Hz.
 
-For every 1 Hz view it records which place anchors the visibility check finds in view (from pose
+For every 1 Hz view it records which belief points the visibility check finds in view (from pose
 and depth), which beliefs Jev is asked, whether the author is called and whether the view is kept.
+It then checks that the belief points about one physical object sit under one anchor.
 
     python demo/view_anchor.py run      # real Jev + real LLM author; writes runs/demo_tum/
-    python demo/view_anchor.py figure   # contact sheet + visibility chart
+    python demo/view_anchor.py figure   # contact sheet, top-down map of belief points, coherence.json
 """
 import io
 import json
@@ -74,36 +75,55 @@ def run():
     log = []
     for v in views:
         rec = w.process(v)
-        proj = {}
-        for a in mem.anchors("place"):
-            p = geometry.project((a["x"], a["y"], a["z"]), v.K, v.pose)
-            if p:
-                proj[a["id"]] = [round(p[0]), round(p[1]), round(p[2], 2)]
-        rec = {k: rec[k] for k in ("view", "t", "places", "beliefs", "author", "keep", "jev_calls")}
-        rec["projected"] = proj
+        rec = {k: rec.get(k) for k in ("view", "t", "beliefs", "in_view", "author", "created", "keep", "jev_calls")} \
+            | {"events": [list(e[:3]) for e in rec["events"]]}
         log.append(rec)
         print(json.dumps(rec))
     (OUT / "log.jsonl").write_text("".join(json.dumps(r) + "\n" for r in log))
     s = {"views": len(views), **mem.stats(), "llm": llm.usage,
-         "author_calls": sum(1 for r in log if r["author"]), "kept": sum(1 for r in log if r["keep"])}
+         "author_calls": sum(1 for r in log if r["author"]), "kept": sum(1 for r in log if r["keep"]),
+         "max_beliefs_asked": max(len(r["beliefs"]) for r in log)}
     (OUT / "summary.json").write_text(json.dumps(s, indent=2))
     print(json.dumps(s, indent=2))
+
+
+def coherence(mem):
+    """Per anchor: how far its own belief points spread; and pairs of anchors whose points touch
+    (candidates for one object split into two books)."""
+    anchors = {a["id"]: a for a in mem.anchors()}
+    pts = {aid: mem.subject_points(aid) for aid in anchors}
+    per = []
+    for aid, a in anchors.items():
+        P = pts[aid]
+        med = np.median(P, axis=0) if len(P) else None
+        spread = float(np.max(np.linalg.norm(P - med, axis=1))) if len(P) else None
+        per.append({"anchor": aid, "name": a["name"], "points": len(P),
+                    "spread_m": None if spread is None else round(spread, 2),
+                    "beliefs": [b["text"] for b in mem.read(aid, "beliefs") if b["subject"] == aid]})
+    close = []
+    ids = [a for a in anchors if len(pts[a])]
+    for i, x in enumerate(ids):
+        for y in ids[i + 1:]:
+            d = float(np.min(np.linalg.norm(pts[x][:, None] - pts[y][None], axis=2)))
+            if d <= 0.3:
+                close.append({"a": x, "b": y, "names": [anchors[x]["name"], anchors[y]["name"]], "min_dist_m": round(d, 2)})
+    return {"anchors": per, "touching_pairs": close}
 
 
 def figure():
     log = [json.loads(l) for l in (OUT / "log.jsonl").read_text().splitlines()]
     views = {v.id: v for v in views_1hz()}
     mem = Memory(OUT / "memory.sqlite")
-    places = {a["id"]: a for a in mem.anchors("place")}
+    anchors = {a["id"]: a for a in mem.anchors()}
+    beliefs = {b["id"]: b for b in mem.checkable_beliefs()}
     font = ImageFont.load_default(size=15)
     small = ImageFont.load_default(size=13)
-    colours = {}
-    pal = [(230, 25, 75), (60, 180, 75), (0, 130, 200), (245, 130, 48), (145, 30, 180), (70, 240, 240),
-           (240, 50, 230), (210, 245, 60), (250, 190, 212), (0, 128, 128), (170, 110, 40), (128, 0, 0)]
-    for i, pid in enumerate(places):
-        colours[pid] = pal[i % len(pal)]
+    pal = [(230, 25, 75), (60, 180, 75), (0, 130, 200), (245, 130, 48), (145, 30, 180), (0, 160, 160),
+           (240, 50, 230), (140, 170, 0), (200, 120, 150), (0, 128, 128), (170, 110, 40), (128, 0, 0),
+           (0, 0, 128), (128, 128, 0), (90, 90, 90), (255, 140, 0)]
+    colours = {aid: pal[i % len(pal)] for i, aid in enumerate(anchors)}
 
-    # Contact sheet: every 4th view.
+    # Contact sheet: every 4th view, with the belief points in view coloured by their subject object.
     picks = log[::4][:12]
     tw, th = 320, 240
     sheet = Image.new("RGB", (4 * tw, 3 * (th + 58)), "white")
@@ -111,56 +131,55 @@ def figure():
         v = views[r["view"]]
         im = Image.open(io.BytesIO(v.rgb)).convert("RGB")
         dr = ImageDraw.Draw(im)
-        for pid, (u, vv, z) in r["projected"].items():
-            if pid not in r["places"]:
-                continue
-            rad = max(6, int(K[0][0] * places[pid]["radius"] / max(z, 0.1)))
-            dr.ellipse([u - rad, vv - rad, u + rad, vv + rad], outline=colours[pid], width=4)
-            dr.ellipse([u - 6, vv - 6, u + 6, vv + 6], fill=colours[pid])
-            dr.text((u + 9, vv - 9), f"{pid} {places[pid]['name']}", fill=colours[pid], font=font,
-                    stroke_width=2, stroke_fill="white")
+        labelled = set()
+        for bid in r["beliefs"]:
+            b = beliefs[bid]
+            pr = geometry.project((b["x"], b["y"], b["z"]), v.K, v.pose)
+            col = colours.get(b["subject"], (0, 0, 0))
+            dr.ellipse([pr[0] - 7, pr[1] - 7, pr[0] + 7, pr[1] + 7], fill=col, outline="white", width=2)
+            if b["subject"] not in labelled:
+                labelled.add(b["subject"])
+                dr.text((pr[0] + 10, pr[1] - 10), f"{b['subject']} {anchors[b['subject']]['name'][:22]}", fill=col,
+                        font=font, stroke_width=2, stroke_fill="white")
         im = im.resize((tw, th))
         x, y = (k % 4) * tw, (k // 4) * (th + 58)
         sheet.paste(im, (x, y))
         d = ImageDraw.Draw(sheet)
-        d.text((x + 4, y + th + 2), f"t={r['t']:.0f}s  in view: {', '.join(r['places']) or '-'}", fill="black", font=small)
-        d.text((x + 4, y + th + 18), f"Jev asked {r['beliefs']} beliefs (+ critic question)", fill="black", font=small)
+        d.text((x + 4, y + th + 2), f"t={r['t']:.0f}s  objects in view: {len(r['in_view'])}", fill="black", font=small)
+        d.text((x + 4, y + th + 18), f"Jev asked {len(r['beliefs'])} beliefs", fill="black", font=small)
         tag = (f"author: {r['author']}" if r["author"] else "author: -") + "   kept: " + (", ".join(r["keep"]) or "-")
         d.text((x + 4, y + th + 34), tag, fill=(180, 0, 0) if r["keep"] else (90, 90, 90), font=small)
     sheet.save(OUT / "contact_sheet.png")
 
-    # Visibility chart: place anchors x 1 Hz views.
-    cw, rh, left, top = 18, 26, 230, 40
-    n = len(log)
-    ch = Image.new("RGB", (left + n * cw + 20, top + (len(places) + 3) * rh + 30), "white")
-    d = ImageDraw.Draw(ch)
-    d.text((left, 8), "1 Hz views (seconds) ->", fill="black", font=small)
-    for j, r in enumerate(log):
-        if j % 5 == 0:
-            d.text((left + j * cw, 22), str(int(r["t"])), fill="black", font=small)
-    for i, (pid, a) in enumerate(places.items()):
-        y = top + i * rh
-        d.text((6, y + 4), f"{pid} {a['name'][:24]}", fill=colours[pid], font=small)
-        born = next((j for j, r in enumerate(log) if pid in r["projected"]), None)
-        for j, r in enumerate(log):
-            x = left + j * cw
-            if pid in r["places"]:
-                d.rectangle([x + 1, y + 3, x + cw - 2, y + rh - 4], fill=colours[pid])
-            elif born is not None and j >= born:
-                d.rectangle([x + 1, y + 3, x + cw - 2, y + rh - 4], outline=(200, 200, 200))
-    y = top + len(places) * rh + 6
-    d.text((6, y + 4), "author called", fill="black", font=small)
-    d.text((6, y + rh + 4), "observation kept", fill="black", font=small)
-    for j, r in enumerate(log):
-        x = left + j * cw
-        if r["author"]:
-            d.ellipse([x + 4, y + 7, x + cw - 4, y + rh - 5], fill=(30, 30, 30))
-        if r["keep"]:
-            d.ellipse([x + 4, y + rh + 7, x + cw - 4, y + 2 * rh - 5], fill=(200, 0, 0))
-    d.text((6, y + 2 * rh + 8), "filled = anchor in view (visibility check from pose + depth); outline = exists, not in view",
+    # Top-down map: every belief point, coloured by its subject object; camera path in grey.
+    cams = np.array([np.asarray(v.pose)[:3, 3] for v in views.values()])
+    up = int(np.argmin(cams.std(axis=0)))            # the camera moves least along the vertical axis
+    ax = [i for i in range(3) if i != up]
+    P = np.array([[b["x"], b["y"], b["z"]] for b in beliefs.values()] + cams.tolist())
+    lo, hi = P[:, ax].min(axis=0) - 0.3, P[:, ax].max(axis=0) + 0.3
+    S, left = 900 / max(hi - lo), 330
+    W, Hh = int((hi[0] - lo[0]) * S) + left + 20, int((hi[1] - lo[1]) * S) + 60
+    mp = Image.new("RGB", (W, Hh), "white")
+    d = ImageDraw.Draw(mp)
+    to = lambda q: (left + (q[ax[0]] - lo[0]) * S, 20 + (hi[1] - q[ax[1]]) * S)  # noqa: E731
+    d.line([to(c) for c in cams], fill=(190, 190, 190), width=3)
+    d.text(to(cams[0]), "camera start", fill=(120, 120, 120), font=small)
+    for b in beliefs.values():
+        x, y = to((b["x"], b["y"], b["z"]))
+        d.ellipse([x - 6, y - 6, x + 6, y + 6], fill=colours[b["subject"]], outline="white")
+    for i, (aid, a) in enumerate(anchors.items()):
+        d.rectangle([8, 20 + i * 20, 22, 34 + i * 20], fill=colours[aid])
+        n = sum(1 for b in beliefs.values() if b["subject"] == aid)
+        d.text((28, 20 + i * 20), f"{aid} {a['name'][:30]} ({n})", fill="black", font=small)
+    d.line([(left, Hh - 26), (left + S, Hh - 26)], fill="black", width=3)
+    d.text((left + S + 8, Hh - 34), "1 m.  Top-down view; dots = belief points, coloured by the object they are about",
            fill=(90, 90, 90), font=small)
-    ch.save(OUT / "visibility.png")
-    print("written", OUT / "contact_sheet.png", OUT / "visibility.png")
+    mp.save(OUT / "points_map.png")
+
+    c = coherence(mem)
+    (OUT / "coherence.json").write_text(json.dumps(c, indent=2, ensure_ascii=False))
+    print(json.dumps(c, indent=2, ensure_ascii=False))
+    print("written", OUT / "contact_sheet.png", OUT / "points_map.png")
 
 
 if __name__ == "__main__":

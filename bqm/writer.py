@@ -1,4 +1,8 @@
-"""Writing process (sketch 4.1): visibility check -> Jev -> critic -> LLM author (only when called)."""
+"""Writing process (sketch 4.1): visibility check -> Jev -> critic -> LLM author (only when called).
+
+Each camera-checkable belief has its own 3D point; a belief is asked only when its point is in view
+and not blocked. Anchors are objects only.
+"""
 import io
 import json
 from dataclasses import dataclass, field
@@ -9,10 +13,6 @@ from PIL import Image
 
 from . import geometry
 from . import jev as jev_api
-
-NOVEL_EMPTY = "This image shows at least one object or piece of furniture (ignore walls, floor, ceiling and lighting)."
-NOVEL_Q = ("Something clearly visible in this image is not described by any of these statements "
-           "(ignore walls, floor, ceiling and lighting): {items}")
 
 
 @dataclass
@@ -30,7 +30,8 @@ class Config:
     yes: float = 0.85
     no: float = 0.15
     safety_net_s: float = 60.0
-    place_radius_m: float = 1.0
+    point_radius_m: float = 0.1   # a belief point counts as blocked only behind depth closer than this + 0.3 m
+    edge_px: int = 16             # a point this close to the image edge is not asked: its object may be cut off
     max_range_m: float = 6.0
     jev_model: str = "jev-latest"
 
@@ -49,108 +50,114 @@ class Writer:
     jev: object = jev_call
     log: list = field(default_factory=list)
 
+    def _visible(self, xyz, view):
+        c = self.cfg
+        return geometry.visible(xyz, c.point_radius_m, view.depth, view.K, view.pose, c.max_range_m, margin=c.edge_px)
+
     def process(self, view, turn=None):
         """One view (and optionally the person's turn spoken at this view)."""
         m, c = self.mem, self.cfg
         rec = {"view": view.id, "t": view.t, "jev_calls": 0, "author": None, "events": [], "keep": []}
-        places = [a for a in m.anchors("place") if a["x"] is not None and geometry.visible(
-            (a["x"], a["y"], a["z"]), a["radius"], view.depth, view.K, view.pose, c.max_range_m)]
-        beliefs = [b for p in places for b in m.beliefs_at(p["id"])]
-        rec["places"], rec["beliefs"] = [p["id"] for p in places], len(beliefs)
+        m.log_view(view.id, view.t, view.pose)
+        seen = [b for b in m.checkable_beliefs() if self._visible((b["x"], b["y"], b["z"]), view)]
+        in_view = list(dict.fromkeys(a for b in seen for a in m.anchors_of(b["id"])))
+        rec["beliefs"], rec["in_view"] = [b["id"] for b in seen], in_view
 
-        # Jev: every belief in view plus the critic's question, one call.
-        qs = {b["id"]: jev_api.noul(b["text"]) for b in beliefs}
-        # The critic's question. With no beliefs in view, the listed form is ill-posed for Jev (0.30 on a full
-        # kitchen), so it asks whether anything is there at all.
-        qs["__novel__"] = jev_api.noul(NOVEL_Q.format(items="; ".join(b["text"] for b in beliefs))
-                                       if beliefs else NOVEL_EMPTY)
-        p, _ = self.jev(qs, view, c.jev_model)
-        rec["jev_calls"] += 1
+        # Jev: every belief whose point is in view, one call.
+        p = {}
+        if seen:
+            p, _ = self.jev({b["id"]: jev_api.noul(b["text"]) for b in seen}, view, c.jev_model)
+            rec["jev_calls"] += 1
 
         # Critic: decide everything to write, keep the observation, then write citing it.
-        keep = set()
-        for b in beliefs:
+        keep, call = set(), []
+        for b in seen:
             old, old_t = m.current(b["id"])
             m.log_answer(b["id"], view.t, p=p[b["id"]], view=view.id, model=c.jev_model)
             new = m.state(p[b["id"]])
             if new in ("yes", "no") and old in ("yes", "no") and new != old:
                 rec["events"].append((b["id"], old, new, old_t, view.t))
                 keep.add("after")
-        novel = p["__novel__"] >= c.yes
-        if novel:
+        if not seen:
             keep.add("new")
+            call.append("new")
         if turn is not None:
             keep.add("referent")
-        for pl in places:
-            last = m.last_observation_t(pl["id"])
-            if last is None or view.t - last >= c.safety_net_s:
-                keep.add("safety net")
+            call.append("turn")
+        if any(m.last_observation_t(a) is None or view.t - m.last_observation_t(a) >= c.safety_net_s for a in in_view):
+            keep.add("safety net")
+            call.append("safety net")
 
-        obs = self._keep(view, sorted(keep), [pl["id"] for pl in places]) if keep else None
+        obs = self._keep(view, sorted(keep), in_view) if keep else None
         rec["keep"] = sorted(keep)
-        new_places = []
-        if novel:
-            new_places += self._author(view, "new", places, rec, obs)
-        if turn is not None:
-            new_places += self._author(view, "turn", places, rec, obs, turn=turn)
-        if obs and new_places:
-            m._list(new_places, "observations", view.t, obs)
+        if call:
+            touched = self._author(view, "+".join(call), seen, in_view, rec, obs, turn=turn)
+            if obs:
+                m._list(touched, "observations", view.t, obs)
         for bid, old, new, old_t, t in rec["events"]:
             m.add_event(bid, old, new, old_t, t, evidence=obs)
-        for obj, place, q in rec.pop("pending_links", []):
+        for obj, point, q in rec.pop("pending_links", []):
             pl, _ = self.jev({"same": jev_api.noul(q)}, view, c.jev_model)
             rec["jev_calls"] += 1
-            m.add_identity_link(obj, place, view.t, pl["same"], evidence=obs)
+            m.add_identity_link(obj, point, view.t, pl["same"], evidence=obs)
         m.commit()
         self.log.append(rec)
         return rec
 
     # ---------- the LLM author ----------
-    def _author(self, view, why, places, rec, obs, turn=None):
+    def _pixel_of(self, xyz, view):
+        """Where a 3D point falls in this image, or None if outside it."""
+        pr = geometry.project(xyz, view.K, view.pose)
+        h, w = view.depth.shape
+        if pr is None or not (0 <= pr[0] < w and 0 <= pr[1] < h):
+            return None
+        return [round(pr[0]), round(pr[1])]
+
+    def _author(self, view, why, seen, in_view, rec, obs, turn=None):
         m, c = self.mem, self.cfg
-        ctx = {
-            "time": view.t,
-            "places_in_view": [{"id": p["id"], "name": p["name"], "description": p["description"]} for p in places],
-            "beliefs_in_view": [{"id": b["id"], "text": b["text"], "place": b["place"]}
-                                for p in places for b in m.beliefs_at(p["id"])],
-            "known_objects": [{"id": o["id"], "name": o["name"], "description": o["description"]}
-                              for o in m.anchors("object")],
-            "known_places": [{"id": p["id"], "name": p["name"]} for p in m.anchors("place")],
-        }
+        known = []
+        for a in m.anchors():
+            pix = next((px for px in (self._pixel_of(pt, view) for pt in m.subject_points(a["id"])) if px), None)
+            known.append({"id": a["id"], "name": a["name"], "description": a["description"],
+                          "in_view": a["id"] in in_view, "pixel": pix})
+        ctx = {"time": view.t,
+               "beliefs_in_view": [{"id": b["id"], "text": b["text"], "objects": m.anchors_of(b["id"]),
+                                    "pixel": self._pixel_of((b["x"], b["y"], b["z"]), view)} for b in seen],
+               "known_objects": known}
         out = self.author.write(why, view, ctx, turn)
-        rec["author"] = why if rec["author"] is None else rec["author"] + "+" + why
-        ids, created_places = {}, []
-        known = {a["id"] for a in m.anchors()}
-        for pl in _items(out, "places", "key", "name", "pixel"):
-            xyz = geometry.backproject(pl["pixel"][0], pl["pixel"][1], view.depth, view.K, view.pose)
-            if xyz is None:
-                continue
-            ids[pl["key"]] = m.add_anchor("place", pl["name"], view.t, pl.get("description", ""),
-                                          tuple(float(x) for x in xyz), pl.get("radius_m", c.place_radius_m),
-                                          evidence=obs)
-            created_places.append(ids[pl["key"]])
+        rec["author"] = why
+        ids, touched = {}, []
         for ob in _items(out, "objects", "key", "name"):
-            ids[ob["key"]] = m.add_anchor("object", ob["name"], view.t, ob.get("description", ""), evidence=obs)
-        known |= set(ids.values())
-        ref = lambda k: ids.get(k, k) if ids.get(k, k) in known else None  # noqa: E731  unknown refs dropped
+            ids[ob["key"]] = m.add_anchor(ob["name"], view.t, ob.get("description", ""), evidence=obs)
+            touched.append(ids[ob["key"]])
+        known_ids = {a["id"] for a in m.anchors()}
+
+        def ref(k):  # an id or a key from this reply; anything else is dropped
+            r = ids.get(k, k) if isinstance(k, str) else None
+            return r if r in known_ids else None
+
+        def refs(v):
+            return list(dict.fromkeys(r for r in (ref(k) for k in (v if isinstance(v, list) else [])) if r))
+
         turn_id = None
         if turn is not None:
-            turn_id = m.add_turn(view.t, turn.get("speaker", "person"), turn["text"],
-                                 anchors=[ref(a) for a in out.get("mentions", []) if isinstance(a, str)])
-        new_checkable = []
-        told = []
+            turn_id = m.add_turn(view.t, turn.get("speaker", "person"), turn["text"], anchors=refs(out.get("mentions")))
+        new_checkable, told = [], []
         for b in _items(out, "beliefs", "text"):
-            place = ref(b["place"]) if isinstance(b.get("place"), str) else None
-            if m.anchor(place)["kind"] != "place" if place else False:
-                place = None  # a belief is checked at a place, never at an object
-            bid = m.add_belief(b["text"], view.t, place=place,
-                               objects=[ref(o) for o in b.get("objects", []) if isinstance(o, str)],
-                               source=b.get("source", "seen"), checkable=bool(b.get("checkable", True)) and bool(place),
+            objs = refs(b.get("objects"))
+            if not objs:
+                continue  # a belief must sit in at least one book
+            point = None
+            if b.get("answer") is None and _pixel_ok(b.get("pixel"), view):
+                xyz = geometry.backproject(b["pixel"][0], b["pixel"][1], view.depth, view.K, view.pose)
+                point = None if xyz is None else tuple(float(x) for x in xyz)
+            bid = m.add_belief(b["text"], view.t, objects=objs, point=point, source=b.get("source", "seen"),
                                author=why, evidence=turn_id or obs)
+            touched += objs
             if b.get("answer") is not None:
                 m.log_answer(bid, view.t, p=1.0, value=str(b["answer"]), view=turn_id or view.id)
                 told.append(bid)
-            elif bool(b.get("checkable", True)) and place:
+            elif point is not None:
                 new_checkable.append(bid)
         if new_checkable:  # first answers for new beliefs, from this view
             p, _ = self.jev({bid: jev_api.noul(m.belief(bid)["text"]) for bid in new_checkable}, view, c.jev_model)
@@ -158,14 +165,20 @@ class Writer:
             for bid in new_checkable:
                 m.log_answer(bid, view.t, p=p[bid], view=view.id, model=c.jev_model)
         for lk in _items(out, "identity_checks", "object", "question"):
-            if ref(lk["object"]):
-                rec.setdefault("pending_links", []).append(
-                    (ref(lk["object"]), ref(lk["place"]) if isinstance(lk.get("place"), str) else None, lk["question"]))
+            obj = ref(lk["object"])
+            if obj:
+                point = None
+                if _pixel_ok(lk.get("pixel"), view):
+                    xyz = geometry.backproject(lk["pixel"][0], lk["pixel"][1], view.depth, view.K, view.pose)
+                    point = None if xyz is None else tuple(float(x) for x in xyz)
+                rec.setdefault("pending_links", []).append((obj, point, lk["question"]))
+                touched.append(obj)
         if turn_id:
             m.db.execute("UPDATE turns SET beliefs=? WHERE id=?", (json.dumps(told), turn_id))
-        return created_places
+        rec["created"] = list(ids.values())
+        return list(dict.fromkeys(touched))
 
-    def _keep(self, view, why, places):
+    def _keep(self, view, why, anchors):
         m = self.mem
         oid = m.next_id("F")
         rgb = depth = None
@@ -175,20 +188,25 @@ class Writer:
             Path(rgb).write_bytes(view.rgb)
             depth = str(self.image_dir / f"{oid}_depth.png")
             Image.fromarray(np.clip(view.depth * 1000, 0, 65535).astype(np.uint16)).save(depth)
-        return m.add_observation(oid, view.t, {"pose": view.pose, "K": view.K}, rgb, depth, ",".join(why), places)
+        return m.add_observation(oid, view.t, {"pose": view.pose, "K": view.K}, rgb, depth, ",".join(why), anchors)
 
 
 def _items(out, key, *required):
     """The author's list `key`, keeping only well-formed items (an LLM can return anything)."""
     v = out.get(key) if isinstance(out, dict) else None
     return [x for x in (v if isinstance(v, list) else [])
-            if isinstance(x, dict) and all(x.get(r) not in (None, "") for r in required)
-            and (key != "places" or (isinstance(x["pixel"], list) and len(x["pixel"]) == 2))]
+            if isinstance(x, dict) and all(x.get(r) not in (None, "") for r in required)]
+
+
+def _pixel_ok(px, view):
+    h, w = view.depth.shape
+    return (isinstance(px, list) and len(px) == 2 and all(isinstance(v, (int, float)) for v in px)
+            and 0 <= px[0] < w and 0 <= px[1] < h)
 
 
 class LLMAuthor:
-    """The LLM author: creates anchors, writes belief-questions, turns speech into meaning beliefs,
-    and proposes identity links for Jev to score. Prompt is frozen in configs/author_prompt.md."""
+    """The LLM author: creates object anchors, writes belief-questions with their pixel, turns speech into
+    meaning beliefs, and proposes identity links for Jev to score. Prompt is frozen in configs/author_prompt.md."""
 
     def __init__(self, llm, prompt_path):
         self.llm = llm

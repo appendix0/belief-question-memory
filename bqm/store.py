@@ -1,34 +1,34 @@
-"""Memory (sketch 4.2): anchor -> category -> time, in one SQLite file plus an image folder.
+"""Memory (sketch 4.2): object -> category -> time, in one SQLite file plus an image folder.
 
-Every record is stored once and listed under every anchor it involves. Answers are
-listed through their belief (anchor -> belief -> answers by time), so the 1 Hz log does
-not multiply index rows. Timelines are derived when read, never stored.
+An anchor is one object: the book. It has no location; where it is, is a belief. Each
+camera-checkable belief has its own 3D point (the spot it is about) and a subject (the object
+it is about). Every record is stored once and listed under every anchor it involves. Answers
+are listed through their belief, so the 1 Hz log does not multiply index rows. Timelines are
+derived when read, never stored. Areas are never stored: they are radius searches at question time.
 """
 import json
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
+
 CATEGORIES = ("beliefs", "answers", "events", "identity_links", "observations", "turns")
 
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS anchors (
-  id TEXT PRIMARY KEY, kind TEXT CHECK (kind IN ('place','object')), name TEXT,
-  description TEXT, x REAL, y REAL, z REAL, radius REAL, born_t REAL, evidence TEXT);
+CREATE TABLE IF NOT EXISTS anchors (id TEXT PRIMARY KEY, name TEXT, description TEXT, born_t REAL, evidence TEXT);
 CREATE TABLE IF NOT EXISTS beliefs (
   id TEXT PRIMARY KEY, text TEXT, answer_type TEXT, source TEXT CHECK (source IN ('seen','told','inferred')),
-  checkable INTEGER, place TEXT, born_t REAL, author TEXT, evidence TEXT);
-CREATE TABLE IF NOT EXISTS answers (
-  belief TEXT, t REAL, p REAL, value TEXT, view TEXT, model TEXT);
+  subject TEXT, x REAL, y REAL, z REAL, born_t REAL, author TEXT, evidence TEXT);
+CREATE TABLE IF NOT EXISTS views (id TEXT PRIMARY KEY, t REAL, pose TEXT);
+CREATE TABLE IF NOT EXISTS answers (belief TEXT, view TEXT, t REAL, p REAL, value TEXT, model TEXT);
 CREATE INDEX IF NOT EXISTS answers_bt ON answers (belief, t);
 CREATE TABLE IF NOT EXISTS events (
   id TEXT PRIMARY KEY, belief TEXT, old TEXT, new TEXT, after_t REAL, by_t REAL, t REAL, evidence TEXT);
 CREATE TABLE IF NOT EXISTS identity_links (
-  id TEXT PRIMARY KEY, object TEXT, place TEXT, t REAL, p REAL, evidence TEXT);
-CREATE TABLE IF NOT EXISTS observations (
-  id TEXT PRIMARY KEY, t REAL, pose TEXT, rgb TEXT, depth TEXT, why TEXT, place TEXT);
-CREATE TABLE IF NOT EXISTS turns (
-  id TEXT PRIMARY KEY, t REAL, speaker TEXT, text TEXT, beliefs TEXT);
+  id TEXT PRIMARY KEY, object TEXT, x REAL, y REAL, z REAL, t REAL, p REAL, evidence TEXT);
+CREATE TABLE IF NOT EXISTS observations (id TEXT PRIMARY KEY, t REAL, pose TEXT, rgb TEXT, depth TEXT, why TEXT);
+CREATE TABLE IF NOT EXISTS turns (id TEXT PRIMARY KEY, t REAL, speaker TEXT, text TEXT, beliefs TEXT);
 CREATE TABLE IF NOT EXISTS idx (
   anchor TEXT, category TEXT, t REAL, record TEXT, PRIMARY KEY (anchor, category, t, record));
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
@@ -39,6 +39,10 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
 class Thresholds:
     yes: float = 0.85
     no: float = 0.15
+
+
+def _xyz(point):
+    return tuple(float(v) for v in point) if point is not None else (None, None, None)
 
 
 class Memory:
@@ -61,22 +65,26 @@ class Memory:
         for a in dict.fromkeys(a for a in anchors if a):
             self.db.execute("INSERT OR IGNORE INTO idx VALUES (?,?,?,?)", (a, category, t, record))
 
-    def add_anchor(self, kind, name, t, description="", xyz=(None, None, None), radius=None, evidence=None):
-        aid = self.next_id("P" if kind == "place" else "O")
-        self.db.execute("INSERT INTO anchors VALUES (?,?,?,?,?,?,?,?,?,?)",
-                        (aid, kind, name, description, *xyz, radius, t, evidence))
+    def add_anchor(self, name, t, description="", evidence=None):
+        aid = self.next_id("O")
+        self.db.execute("INSERT INTO anchors VALUES (?,?,?,?,?)", (aid, name, description, t, evidence))
         return aid
 
-    def add_belief(self, text, t, place=None, objects=(), source="seen", checkable=True,
-                   answer_type="noul", author="llm", evidence=None):
+    def add_belief(self, text, t, objects=(), point=None, source="seen", answer_type="noul",
+                   author="llm", evidence=None):
+        """objects[0] is the subject. A belief with a 3D point is camera-checkable; without one it is not."""
         bid = self.next_id("B")
-        self.db.execute("INSERT INTO beliefs VALUES (?,?,?,?,?,?,?,?,?)",
-                        (bid, text, answer_type, source, int(checkable), place, t, author, evidence))
-        self._list([place, *objects], "beliefs", t, bid)
+        self.db.execute("INSERT INTO beliefs VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                        (bid, text, answer_type, source, objects[0] if objects else None, *_xyz(point),
+                         t, author, evidence))
+        self._list(objects, "beliefs", t, bid)
         return bid
 
+    def log_view(self, vid, t, pose):
+        self.db.execute("INSERT OR REPLACE INTO views VALUES (?,?,?)", (vid, t, json.dumps(pose)))
+
     def log_answer(self, belief, t, p=None, value=None, view=None, model=None):
-        self.db.execute("INSERT INTO answers VALUES (?,?,?,?,?,?)", (belief, t, p, value, view, model))
+        self.db.execute("INSERT INTO answers VALUES (?,?,?,?,?,?)", (belief, view, t, p, value, model))
 
     def add_event(self, belief, old, new, after_t, by_t, evidence=None):
         eid = self.next_id("E")
@@ -85,17 +93,17 @@ class Memory:
         self._list(self.anchors_of(belief), "events", by_t, eid)
         return eid
 
-    def add_identity_link(self, obj, place, t, p, evidence=None):
+    def add_identity_link(self, obj, point, t, p, evidence=None):
         lid = self.next_id("L")
-        self.db.execute("INSERT INTO identity_links VALUES (?,?,?,?,?,?)", (lid, obj, place, t, p, evidence))
-        self._list([obj, place], "identity_links", t, lid)
+        self.db.execute("INSERT INTO identity_links VALUES (?,?,?,?,?,?,?,?)",
+                        (lid, obj, *_xyz(point), t, p, evidence))
+        self._list([obj], "identity_links", t, lid)
         return lid
 
-    def add_observation(self, oid, t, pose, rgb, depth, why, places):
-        """A kept view, listed under the places in it (objects reach it through the records that cite it)."""
-        self.db.execute("INSERT INTO observations VALUES (?,?,?,?,?,?,?)",
-                        (oid, t, json.dumps(pose), rgb, depth, why, places[0] if places else None))
-        self._list(places, "observations", t, oid)
+    def add_observation(self, oid, t, pose, rgb, depth, why, anchors):
+        """A kept view, listed under every object with a belief point in it."""
+        self.db.execute("INSERT INTO observations VALUES (?,?,?,?,?,?)", (oid, t, json.dumps(pose), rgb, depth, why))
+        self._list(anchors, "observations", t, oid)
         return oid
 
     def add_turn(self, t, speaker, text, anchors=(), beliefs=()):
@@ -116,17 +124,13 @@ class Memory:
         r = self.db.execute("SELECT * FROM anchors WHERE id=?", (aid,)).fetchone()
         return dict(r) if r else None
 
-    def anchors(self, kind=None, until=None):
-        q, a = "SELECT * FROM anchors WHERE 1=1", []
-        if kind:
-            q, a = q + " AND kind=?", a + [kind]
-        if until is not None:
-            q, a = q + " AND born_t<=?", a + [until]
-        return [dict(r) for r in self.db.execute(q, a)]
+    def anchors(self, until=None):
+        q = "SELECT * FROM anchors" + (" WHERE born_t<=?" if until is not None else "")
+        return [dict(r) for r in self.db.execute(q, [until] if until is not None else [])]
 
-    def beliefs_at(self, place, checkable=True):
-        return [dict(r) for r in self.db.execute(
-            "SELECT * FROM beliefs WHERE place=? AND checkable=?", (place, int(checkable)))]
+    def checkable_beliefs(self, until=None):
+        q = "SELECT * FROM beliefs WHERE x IS NOT NULL" + (" AND born_t<=?" if until is not None else "")
+        return [dict(r) for r in self.db.execute(q, [until] if until is not None else [])]
 
     def belief(self, bid):
         return dict(self.db.execute("SELECT * FROM beliefs WHERE id=?", (bid,)).fetchone())
@@ -184,10 +188,34 @@ class Memory:
                [{**l, "kind": "identity_link"} for l in self.read(obj, "identity_links", until)]
         return sorted(rows, key=lambda r: r["t"])
 
-    def last_observation_t(self, place):
-        r = self.db.execute("SELECT MAX(t) m FROM idx WHERE anchor=? AND category='observations'", (place,)).fetchone()
+    def last_observation_t(self, anchor):
+        r = self.db.execute("SELECT MAX(t) m FROM idx WHERE anchor=? AND category='observations'", (anchor,)).fetchone()
         return r["m"]
+
+    # ---------- space, computed when asked ----------
+    def subject_points(self, aid, until=None):
+        """Where an object has been seen: the points of beliefs about it and of its sightings."""
+        q = "SELECT x, y, z FROM beliefs WHERE subject=? AND x IS NOT NULL" + (" AND born_t<=?" if until is not None else "")
+        pts = [tuple(r) for r in self.db.execute(q, [aid] + ([until] if until is not None else []))]
+        pts += [(l["x"], l["y"], l["z"]) for l in self.read(aid, "identity_links", until) if l["x"] is not None]
+        return np.array(pts, float).reshape(-1, 3)
+
+    def anchors_near(self, xyz, radius, until=None):
+        """Objects with a belief point or sighting within `radius` of a point: an area, computed when asked."""
+        xyz = np.asarray(xyz, float)
+        out = []
+        for a in self.anchors(until):
+            pts = [(b["x"], b["y"], b["z"]) for b in self.read(a["id"], "beliefs", until) if b["x"] is not None]
+            pts = np.array(pts, float).reshape(-1, 3)
+            pts = np.vstack([pts, self.subject_points(a["id"], until)])
+            if len(pts) and np.min(np.linalg.norm(pts - xyz, axis=1)) <= radius:
+                out.append(a["id"])
+        return out
+
+    def robot_position(self, until):
+        r = self.db.execute("SELECT pose FROM views WHERE t<=? ORDER BY t DESC LIMIT 1", (until,)).fetchone()
+        return None if not r else np.asarray(json.loads(r["pose"]), float)[:3, 3]
 
     def stats(self):
         return {c: self.db.execute(f"SELECT COUNT(*) n FROM {c}").fetchone()["n"]
-                for c in ("anchors", "beliefs", "answers", "events", "identity_links", "observations", "turns")}
+                for c in ("anchors", "beliefs", "views", "answers", "events", "identity_links", "observations", "turns")}
