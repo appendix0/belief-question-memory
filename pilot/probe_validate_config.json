@@ -1,0 +1,11 @@
+{
+  "_note": "Step 0d, frozen before its first call: validate probe questions further. Vocabulary is the 80 COCO object categories, a standard list chosen in advance (not from looking at the scenes).",
+  "probe_template": "A {name} is visible in this image.",
+  "threshold": 0.85,
+  "vocabulary": ["person","bicycle","car","motorcycle","airplane","bus","train","truck","boat","traffic light","fire hydrant","stop sign","parking meter","bench","bird","cat","dog","horse","sheep","cow","elephant","bear","zebra","giraffe","backpack","umbrella","handbag","tie","suitcase","frisbee","skis","snowboard","sports ball","kite","baseball bat","baseball glove","skateboard","surfboard","tennis racket","bottle","wine glass","cup","fork","knife","spoon","bowl","banana","apple","sandwich","orange","broccoli","carrot","hot dog","pizza","donut","cake","chair","couch","potted plant","bed","dining table","toilet","tv","laptop","mouse","remote","keyboard","cell phone","microwave","oven","toaster","sink","refrigerator","book","clock","vase","scissors","teddy bear","hair drier","toothbrush"],
+  "impossible_indoors": ["airplane","bus","train","truck","boat","traffic light","fire hydrant","stop sign","parking meter","horse","sheep","cow","elephant","bear","zebra","giraffe","car","motorcycle"],
+  "parts": {
+    "A_nyu": "same 98 NYUv2 images as 0b/0c, all 80 probes in one call. Measure: latency at 80 probes; clean false-yes rate f on impossible_indoors (each confident yes is inspected: a picture or toy of the animal counts as a true yes); predicted chance a view fires falsely with k absent kinds, 1-(1-f)^k, and the same by resampling.",
+    "B_tum": "TUM freiburg1_room at 1 Hz (45 views), all 80 probes per view. Simulated trigger: a kind fires when p >= threshold and no earlier view covered it (the author is assumed to write it then). Measure: trigger views and kinds, each checked against its image by eye (unblinded); confident blips (yes-no-yes or no-yes-no over 3 consecutive views) per kind; whether teddy bear, potted plant and cell phone, which the old build never wrote, trigger."
+  }
+}
