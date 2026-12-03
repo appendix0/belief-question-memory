@@ -135,6 +135,9 @@ class BeliefPoints(unittest.TestCase):
         side[0, 3] = 1.25                  # the point lands 7 px from the left edge: object may be cut off
         self.assertEqual(self.asked(side.tolist()), [])
 
+    def test_not_asked_behind_a_thin_partition(self):
+        self.assertEqual(self.asked(DESK_POSE, np.full((480, 640), 1.8)), [])   # 0.2 m in front of the point
+
     def test_not_asked_when_blocked(self):
         self.assertEqual(self.asked(DESK_POSE, np.full((480, 640), 1.0)), [])   # something 1 m in front
 

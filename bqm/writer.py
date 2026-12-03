@@ -32,7 +32,8 @@ class Config:
     yes: float = 0.85
     no: float = 0.15
     safety_net_s: float = 60.0
-    point_radius_m: float = 0.1   # a belief point counts as blocked only behind depth closer than this + 0.3 m
+    point_radius_m: float = 0.05  # a belief point counts as blocked behind depth closer than radius + tolerance
+    occlusion_tol_m: float = 0.10  # (0.15 m in all: a thin partition or a monitor in front hides the point)
     edge_px: int = 16             # a point this close to the image edge is not asked: its object may be cut off
     max_range_m: float = 6.0
     jev_model: str = "jev-latest"
@@ -59,7 +60,8 @@ class Writer:
 
     def _visible(self, xyz, view):
         c = self.cfg
-        return geometry.visible(xyz, c.point_radius_m, view.depth, view.K, view.pose, c.max_range_m, margin=c.edge_px)
+        return geometry.visible(xyz, c.point_radius_m, view.depth, view.K, view.pose, c.max_range_m,
+                                occlusion_tol=c.occlusion_tol_m, margin=c.edge_px)
 
     def process(self, view, turn=None):
         """One view (and optionally the person's turn spoken at this view)."""

@@ -42,6 +42,9 @@ Belief-questions
   enough. Do not repeat a belief that already exists.
 - Every belief must be checkable from any side its point is seen from. "The laptop is open"
   is; "the laptop screen is on" is not (from behind, the screen cannot be seen).
+- No viewpoint-relative words: never "left", "right", "in front of", "behind", "near side",
+  "far side", "foreground", "background". They flip when the robot looks from elsewhere.
+  Say what it is on, in or next to ("the blue cup is on the corner desk, next to the white plate").
 - One object per belief: no counts or claims over several objects ("two laptops on the
   desk", "three cups"). Write one presence belief per object instead.
 - Beliefs no camera can check (ownership, purpose, names) come from what people say: give
