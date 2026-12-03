@@ -13,5 +13,9 @@ or "it" refers to.
 For a question asking where something is, also point at it in one of the images: give the
 observation id and the pixel [u, v] of the object, so its 3D position can be computed.
 
+If no record in the memory covers the question and no image was given, set "not_covered": true;
+you will then be shown the kept observations of the relevant places.
+
 Return JSON:
-{"answer": "...", "cites": ["record ids"], "position": {"observation": "F12", "u": 320, "v": 240} or null}
+{"answer": "...", "cites": ["record ids"], "position": {"observation": "F12", "u": 320, "v": 240} or null,
+ "not_covered": false}

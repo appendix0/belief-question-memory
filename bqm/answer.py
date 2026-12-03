@@ -122,10 +122,27 @@ class Answerer:
                              "robot_is_at": list(here), "images_in_order": ids, "memory": text},
                             ensure_ascii=False)
         r = self.llm.json(self.system, prompt, images=imgs)
+        if r.get("not_covered") and not r.get("_fallback"):
+            # Sketch 4.3 step 4: no record covers the question -> read the kept observations directly.
+            text2, ev2 = self.fallback(list(here) + [a for a in anchors if a.startswith("P")], tq)
+            if ev2:
+                imgs, ids = [], []
+                for oid in ev2[-self.max_images:]:
+                    o = self.mem.db.execute("SELECT * FROM observations WHERE id=?", (oid,)).fetchone()
+                    if o["rgb"]:
+                        imgs.append(Path(o["rgb"]).read_bytes())
+                        ids.append(oid)
+                prompt = json.dumps({"question": question, "asked_at": _ts(tq), "earlier_turns": list(history),
+                                     "robot_is_at": list(here), "images_in_order": ids,
+                                     "memory": text + "\n\nKept observations of these places:\n" + text2},
+                                    ensure_ascii=False)
+                r = self.llm.json(self.system, prompt, images=imgs)
+                r["_fallback"] = True
         pos = r.get("position")
         if pos and pos.get("observation") in ids:
             r["position_xyz"] = self.ground(pos["observation"], pos["u"], pos["v"])
-        r["_read"] = {"anchors": anchors, "categories": cats, "images": ids, "memory_chars": len(text)}
+        r["_read"] = {"anchors": anchors, "categories": cats, "images": ids, "memory_chars": len(text),
+                      "fallback": bool(r.get("_fallback"))}
         return r
 
     def ground(self, oid, u, v):
