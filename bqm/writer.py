@@ -40,6 +40,8 @@ class Config:
     probe_kinds: tuple = ()       # the view-finder's vocabulary; empty = no probes
     probe_template: str = "A {name} is visible in this image."
     dismiss_m: float = 2.0        # a kind the author found nothing for stays quiet within this distance of the camera
+    split_m: float = 0.6          # a reused object's new point farther than this from all its points = another object
+    no_split_kinds: tuple = ("person", "dining table", "bed", "couch", "refrigerator")   # large or moving; None too
 
 
 def jev_call(questions, view, model):
@@ -175,7 +177,7 @@ class Writer:
         turn_id = None
         if turn is not None:
             turn_id = m.add_turn(view.t, turn.get("speaker", "person"), turn["text"], anchors=refs(out.get("mentions")))
-        new_checkable, told = [], []
+        new_checkable, told, splits = [], [], {}
         for b in _items(out, "beliefs", "text"):
             objs = refs(b.get("objects"))
             if not objs:
@@ -184,6 +186,8 @@ class Writer:
             if b.get("answer") is None and _pixel_ok(b.get("pixel"), view):
                 xyz = geometry.backproject(b["pixel"][0], b["pixel"][1], view.depth, view.K, view.pose)
                 point = None if xyz is None else tuple(float(x) for x in xyz)
+            if point is not None and objs[0] not in ids.values():
+                objs[0] = self._split(objs[0], point, splits, view, obs, ids)
             bid = m.add_belief(b["text"], view.t, objects=objs, point=point, source=b.get("source", "seen"),
                                author=why, evidence=turn_id or obs)
             touched += objs
@@ -210,6 +214,24 @@ class Writer:
             m.db.execute("UPDATE turns SET beliefs=? WHERE id=?", (json.dumps(told), turn_id))
         rec["created"] = list(ids.values())
         return list(dict.fromkeys(touched))
+
+    def _far(self, aid, point):
+        pts = self.mem.subject_points(aid)
+        return len(pts) > 0 and np.min(np.linalg.norm(pts - np.asarray(point), axis=1)) > self.cfg.split_m
+
+    def _split(self, aid, point, splits, view, obs, ids):
+        """The author reused a known object for a point far from everywhere it has been seen: a second object
+        of the same kind (two laptops, three chairs), filed in its own book. Large or moving kinds are exempt."""
+        a = self.mem.anchor(aid)
+        if a["kind"] in (None, *self.cfg.no_split_kinds) or not self._far(aid, point):
+            return aid
+        for other in splits.get(aid, []):          # an object already split off in this reply, near this point
+            if not self._far(other, point):
+                return other
+        new = self.mem.add_anchor(f"another {a['name']}", view.t, a["description"], evidence=obs, kind=a["kind"])
+        splits.setdefault(aid, []).append(new)
+        ids[f"split:{new}"] = new                  # counts as created: its kind is found, not dismissed
+        return new
 
     def _keep(self, view, why, anchors):
         m = self.mem

@@ -24,6 +24,8 @@ Anchors (objects)
 - Never create a second anchor for something already known. If a known object is in the
   image (check names, descriptions and pixels, including objects with in_view false), reuse
   its id. Create an anchor only for an object that is not in known_objects.
+- Two things of the same kind are two objects (two laptops, three chairs). Reuse a known object
+  only if its "pixel" lands on this very thing; a matching name is not enough.
 - Give a new object a name that tells it apart from similar ones (colour, size, position,
   a mark), a one-line description, and its "kind": the word from "kinds" that names it
   (a computer monitor is "tv", a desk or table is "dining table"), or null if none does.

@@ -209,6 +209,29 @@ class Probes(unittest.TestCase):
         far[0, 3] = 5.0                                                   # 5 m away: it may be a real bear
         self.assertEqual(self.run_view(["bear"], a2, t=3.0, pose=far.tolist())["uncovered"], ["bear"])
 
+    def test_far_reuse_becomes_another_object(self):
+        mug = self.m.anchors()[0]["id"]
+        a = self.Author({"beliefs": [
+            {"text": "The mug is on the desk.", "objects": [mug], "pixel": [322, 240]},          # the known mug
+            {"text": "The mug is upright.", "objects": [mug], "pixel": [600, 240]},              # ~1 m away
+            {"text": "The mug is on the shelf.", "objects": [mug], "pixel": [605, 242]}]})       # same second mug
+        r = self.run_view(["laptop"], a)
+        subj = [b["subject"] for b in self.m.checkable_beliefs()][1:]
+        new = [x for x in self.m.anchors() if x["id"] != mug]
+        self.assertEqual([(x["name"], x["kind"]) for x in new], [("another mug", "cup")])
+        self.assertEqual(subj, [mug, new[0]["id"], new[0]["id"]])
+        self.assertIn(new[0]["id"], r["created"])
+
+    def test_large_or_unnamed_objects_do_not_split(self):
+        desk = self.m.add_anchor("desk", 0.0, kind="dining table")
+        cab = self.m.add_anchor("cabinet", 0.0)
+        for o in (desk, cab):
+            self.m.add_belief("x", 0.0, objects=[o], point=(0.0, 0.0, 2.0))
+        a = self.Author({"beliefs": [{"text": "The desk is white.", "objects": [desk], "pixel": [600, 240]},
+                                     {"text": "The cabinet is closed.", "objects": [cab], "pixel": [600, 240]}]})
+        self.run_view(["laptop"], a)
+        self.assertEqual(len(self.m.anchors()), 3)
+
 
 class TwoViewChange(unittest.TestCase):
     """An event needs two views that agree; a one-view blip is only a logged answer."""
