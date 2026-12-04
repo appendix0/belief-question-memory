@@ -164,3 +164,45 @@ data_at_abort:
   outcomes_inspected: no
 new_sealed_commit: 5e7ec41
 preregistration_sha256_redacted: f9e2d9d65f69e85ecf3597d738124ee7e966acb2efd8388372b0c95176cccff2
+
+## AMENDMENT 3
+supersedes: 2026-12-04_oc-navqa-seq0.md @ f9e2d9d65f69e85ecf3597d738124ee7e966acb2efd8388372b0c95176cccff2 (AMENDMENT 2)
+aborted_at: 2026-12-04T09:16:43+00:00
+abort_reason: No campaign had started. /preflight returned NO-GO with two findings, fixed on Roy's decision
+  in fbef098:
+  (1) No code computed the primary outcome (§10), and score.py's threshold shares score a missing answer as
+  [0, 0, 0] or 0 s, which lands within the threshold for two questions (SHORT_f2, ground truth 11.1 m from the
+  origin; SHORT_39, duration 1.0 min). Added eval/oc_navqa/primary.py, which computes §10 as written (a missing
+  answer is wrong) and is now the estimator for §10; score.py is unchanged and its metrics stay secondary.
+  (2) bqm/answer.py dropped the whole reply (including a stated position) when the model's "position" was not a
+  dict with numeric u, v, in the memory arm only; it now checks the form as frames.py does.
+  The question set, arms, thresholds, prompts, run count and decision rule are unchanged.
+sealed_set_diff:
+  - path: bqm/answer.py  old_sha256: 73f6a9f2b418e3bfa195ace2527b322d10c6c240567691a31a31cf4bd8f4ccd2  new_sha256: 39e9e7f5689a4989ee2f8e8aa06672feba050951eed958570fcf1eae7adac2dc
+  - path: eval/oc_navqa/primary.py  old_sha256: (new file)  new_sha256: fe74b94d6e35196936daa202cc455ff71cc3e71cd4af3ca63c404991cacfe396
+data_at_abort:
+  attempts_completed: 0 per arm
+  outcomes_inspected: smoke only. The preregistered /preflight smoke (§14: 20 views, the first 2 questions,
+    both of type time, once per arm) was run and its scores were read: both arms missed both questions (memory arm
+    gave no value on either; frames arm gave 0 s on one, mean time error 7.999 min in each arm). No campaign run
+    exists; the smoke runs are kept in runs/smoke/ and are never pooled.
+sealed_file_set:
+  - path: bqm/answer.py    sha256: 39e9e7f5689a4989ee2f8e8aa06672feba050951eed958570fcf1eae7adac2dc
+  - path: bqm/geometry.py    sha256: 4660fd9a77bb36116095c7f8a8d501b08cfe4f9d7e500c5184d0446f57adfe9e
+  - path: bqm/jev.py    sha256: 5776d2a057c0e5257d96dbe01ae1812c0c886bbe6e611f99c689ba683413d248
+  - path: bqm/llm.py    sha256: 2972ca82feba11a538cb72f3ff1ae608883900173355cb4a059b3c3125b0d641
+  - path: bqm/store.py    sha256: 05052fe4a3b3013703cd4f75a73d1d3f1727a6e80155724a69dcd2a0e343fc43
+  - path: bqm/writer.py    sha256: 634e757b050db821f960dbbe93333681a6945ab12d95e199a820b017d39a48e0
+  - path: configs/author_prompt.md    sha256: 347fe9dc4f77b8f6134599d6c44a105ba25ab0b00d026f43d61880130bba82ea
+  - path: configs/answer_prompt.md    sha256: e5c80a95e6f02d00ac360ebc9ea5ae75ef86464985c98da97d71d1f3aa8184f2
+  - path: configs/frames_answer_prompt.md    sha256: b5db3be64ead4bee22aa09f11950ec88fc50ab269aeeaf785e0127a7b53415b9
+  - path: configs/probe_kinds.json    sha256: b8b5e3f6f163b40bafd5f8636a39de32f8826ae7d86ad7cad7ed6ff3e4d89746
+  - path: eval/oc_navqa/coda.py    sha256: 4a0c6fb3d10703e6addfc36cbab31780e61a07e9d9980659f61afa14fdc086cc
+  - path: eval/oc_navqa/frames.py    sha256: a66c6c8634b39dad9f107235ad0a3c8e27575cffd775a514bfd36ea5e8d7891c
+  - path: eval/oc_navqa/run.py    sha256: 83a9942d561d176e93b8ad35c440c98fac07a1d4a3940eba996280d9ca0a92e5
+  - path: eval/oc_navqa/score.py    sha256: 5ab75ee4b58a3f3d0ce1296644315d8c7540e39b10dc63092d3dfad37b5f65bc
+  - path: eval/oc_navqa/questions_0.json    sha256: 4e285e205d391aca15c419b2188de851ddd4b53a05929f9b73289a2e81691bf4
+  - path: eval/oc_navqa/oc-navqa_data.csv    sha256: 029cfd704c1522a55c26ad49c8daf615c55f22f752c9d013ee43ba283dbf00d2
+  - path: eval/oc_navqa/primary.py    sha256: fe74b94d6e35196936daa202cc455ff71cc3e71cd4af3ca63c404991cacfe396
+sealed_at: 2026-12-04T09:16:43+00:00
+new_sealed_commit: fbef098c9199058ef65c5f9211e1bb865958e856
