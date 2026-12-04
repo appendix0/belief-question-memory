@@ -146,3 +146,21 @@ data_at_abort:
   outcomes_inspected: no
 new_sealed_commit: b28193a
 
+
+## AMENDMENT 2
+supersedes: 2026-12-04_oc-navqa-seq0.md @ 8bc4379950470da9945efc0e0fac3b8f67aa94fa5016aea53e11e9995c162f1f (AMENDMENT 1)
+aborted_at: 2026-12-04T06:39:28+00:00
+abort_reason: No campaign had started. The git history was rewritten a second time to remove links to two
+  private claude.ai documents from README.md and from this document's source-spec line, which now reads
+  'the sketch "Belief-Question Memory" (rev 102, kept privately)'. That redaction is the only change to the
+  text above the SEAL block, so preregistration_sha256 above (8bc43799…) is the hash of the original
+  wording; the redacted text above the SEAL block hashes to
+  f9e2d9d65f69e85ecf3597d738124ee7e966acb2efd8388372b0c95176cccff2. Commit ids changed again: the sealed
+  commit b28193a is now 5e7ec41, and the seal commit 9028e8a is now 63436d9 (map: HISTORY_REWRITE.md).
+  No file in the sealed set changed; their sha256 values above still match.
+sealed_set_diff: []
+data_at_abort:
+  attempts_completed: 0 per arm
+  outcomes_inspected: no
+new_sealed_commit: 5e7ec41
+preregistration_sha256_redacted: f9e2d9d65f69e85ecf3597d738124ee7e966acb2efd8388372b0c95176cccff2
