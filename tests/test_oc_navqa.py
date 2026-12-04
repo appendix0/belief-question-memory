@@ -1,0 +1,84 @@
+"""OC-NaVQA harness: the runner's answer records score the way DAAAM's eval_navqa.py scores them."""
+import json
+import sys
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "eval/oc_navqa"))
+import run  # noqa: E402
+import score  # noqa: E402
+
+
+def record(q, raw):
+    """What run.py writes for one question, given the answerer's raw reply."""
+    pred, how = run.prediction(q, raw)
+    return {"id": "x", "type": q["type"], "t_q": q["t_q"], "question": q["question"], "answers": q["answers"],
+            "prediction": pred, "prediction_from": how, "raw": raw, "read": None, "error": None,
+            "tokens": {"calls": 1, "input_tokens": 10, "output_tokens": 2}}
+
+
+class Scoring(unittest.TestCase):
+    def q(self, t, answers, t_q=600.0):
+        return {"type": t, "t_q": t_q, "answers": answers, "question": f"The current time is {t_q} ...\n Q?"}
+
+    def test_position_pointed_beats_stated(self):
+        q = self.q("position", {"position": [3.0, 4.0, 0.0]})
+        r = record(q, {"position_xyz": [0.0, 0.0, 0.0], "value": [3.0, 4.0, 0.0]})
+        self.assertEqual(r["prediction_from"], "pointed")
+        self.assertAlmostEqual(score.error_of(r)["position_error"], 5.0)
+
+    def test_missing_position_scores_as_origin_like_daaam(self):
+        q = self.q("position", {"position": [3.0, 4.0, 0.0]})
+        e = score.error_of(record(q, {"value": "near the door"}))
+        self.assertEqual((e["missing"], e["position_error"]), (True, 5.0))
+
+    def test_time_is_minutes_ago_from_seconds_since_start(self):
+        q = self.q("time", {"time": 4.0}, t_q=600.0)          # truth: 4 min before 600 s = 360 s
+        self.assertAlmostEqual(score.error_of(record(q, {"value": 360}))["time_error"], 0.0)
+        self.assertAlmostEqual(score.error_of(record(q, {"value": "300"}))["time_error"], 1.0)
+
+    def test_duration_in_seconds(self):
+        q = self.q("duration", {"duration": 2.3})
+        self.assertAlmostEqual(score.error_of(record(q, {"value": 138}))["duration_error"], 0.0)
+
+    def test_binary_exact(self):
+        q = self.q("binary", {"text": ["Yes"]})
+        self.assertEqual(score.error_of(record(q, {"value": "yes"}))["binary_iscorrect"], 1)
+        self.assertEqual(score.error_of(record(q, {"value": "probably"}))["binary_iscorrect"], 0)
+
+    def test_summary_reads_every_field_the_runner_writes(self):
+        rows = [record(self.q("position", {"position": [0, 0, 20]}), {"value": [0, 0, 0]}),
+                record(self.q("time", {"time": 1.0}), {"value": 540}),
+                record(self.q("binary", {"text": ["no"]}), {"value": "no"}),
+                record(self.q("text", {"text": ["red"]}), {"value": "red"})]
+        for r in rows:
+            r["error"] = score.error_of(r)
+        s = score.summary(json.loads(json.dumps(rows)))
+        self.assertEqual((s["questions"], s["spatial_within_15m"], s["temporal_within_2min"], s["binary_accuracy"]),
+                         (4, 0.0, 1.0, 1.0))
+        self.assertEqual(s["answer_tokens"], {"input_tokens": 40, "output_tokens": 8})
+
+
+class Questions(unittest.TestCase):
+    def test_sequence_0_loads_with_corrected_positions(self):
+        qs = run.load_questions(0)
+        self.assertEqual(len(qs), 30)
+        self.assertTrue(all(len(q["answers"]["position"]) == 3 for q in qs if q["type"] == "position"))
+        self.assertTrue(all(q["question"].startswith("The current time is") for q in qs))
+
+
+class Geometry(unittest.TestCase):
+    def test_pose_matches_the_position_stated_in_questions(self):
+        import coda
+        s = coda.Sequence(0)
+        for q in run.load_questions(0):
+            T, _ = s.world_from_lidar(s.t0 + q["t_q"])
+            self.assertLess(np.linalg.norm(T[:3, 3] - np.array(q["at"])), 0.5, q["question"][:60])
+
+
+if __name__ == "__main__":
+    unittest.main()
