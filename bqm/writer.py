@@ -83,10 +83,11 @@ class Writer:
             p, _ = self.jev(qs, view, c.jev_model)
             rec["jev_calls"] += 1
         cam = np.asarray(view.pose, float)[:3, 3]
-        # A kind is covered when one of its objects has a point inside this frame, even if hidden or at the edge.
+        # A kind is covered when one of its objects has a point inside this frame and in range, even if hidden
+        # or at the edge (a same-kind object far down the line of sight does not cover a new one nearby).
         covered = {a["kind"] for a in m.anchors() if a["kind"] and (a["id"] in in_view or any(
-            self._pixel_of(pt, view) for pt in m.subject_points(a["id"])))}
-        rec["probes_yes"] = [k for q, k in probes.items() if p[q] >= c.yes]
+            self._in_frame(pt, view) for pt in m.subject_points(a["id"])))}
+        rec["probes_yes"] = [k for q, k in probes.items() if (p.get(q) or 0) >= c.yes]   # no answer = not yes
         rec["uncovered"] = [k for k in rec["probes_yes"] if k not in covered and not any(
             d == k and np.linalg.norm(cam - x) <= c.dismiss_m for d, x in self.dismissed)]
 
@@ -95,12 +96,12 @@ class Writer:
         for b in seen:
             bid = b["id"]
             old, old_t = m.current(bid)
-            m.log_answer(bid, view.t, p=p[bid], view=view.id, model=c.jev_model)
-            new = m.state(p[bid])
+            m.log_answer(bid, view.t, p=p.get(bid), view=view.id, model=c.jev_model)
+            new = m.state(p.get(bid))
             pend = self.pending.get(bid)
             if pend:   # a change seen once: a second view decides
                 if new == pend[2]:
-                    rec["events"].append((bid, pend[0], new, pend[1], pend[3]))   # by = the first view of it
+                    rec["events"].append((bid, pend[0], new, pend[1], pend[3]))   # window ends at the first view of it
                     keep.add("after")
                     del self.pending[bid]
                 elif new == pend[0]:
@@ -125,11 +126,12 @@ class Writer:
             touched = self._author(view, "+".join(call), seen, in_view, rec, obs, turn=turn)
             if obs:
                 m._list(touched, "observations", view.t, obs)
-            found = {m.anchor(a)["kind"] for a in rec.get("created", [])}
+            # found = a new object of that kind with at least one point (one without a point can never cover it)
+            found = {m.anchor(a)["kind"] for a in rec.get("created", []) if len(m.subject_points(a))}
             rec["dismissed"] = [k for k in rec["uncovered"] if k not in found]   # nothing new of that kind here
             self.dismissed += [(k, cam) for k in rec["dismissed"]]
         for bid, old, new, old_t, t in rec["events"]:
-            m.add_event(bid, old, new, old_t, t, evidence=obs)
+            m.add_event(bid, old, new, old_t, t, evidence=obs, t=view.t)   # recorded now, at the confirming view
         for obj, point, q in rec.pop("pending_links", []):
             pl, _ = self.jev({"same": jev_api.noul(q)}, view, c.jev_model)
             rec["jev_calls"] += 1
@@ -146,6 +148,10 @@ class Writer:
         if pr is None or not (0 <= pr[0] < w and 0 <= pr[1] < h):
             return None
         return [round(pr[0]), round(pr[1])]
+
+    def _in_frame(self, xyz, view):
+        pr = geometry.project(xyz, view.K, view.pose)
+        return self._pixel_of(xyz, view) is not None and pr is not None and pr[2] <= self.cfg.max_range_m
 
     def _author(self, view, why, seen, in_view, rec, obs, turn=None):
         m, c = self.mem, self.cfg

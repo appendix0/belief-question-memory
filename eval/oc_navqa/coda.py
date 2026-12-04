@@ -15,7 +15,8 @@ from PIL import Image
 from bqm.writer import View
 
 ROOT = Path(__file__).resolve().parents[2]
-DEPTH_SCALE = 1000.0          # CODa 3d_raw depth PNGs: uint16 millimetres (checked by check_depth())
+DEPTH_SCALE = 1000.0          # CODa 3d_raw depth PNGs: uint16 millimetres (CODa devkit check_stereo_pc.py divides by
+                              # 1000; sampled frame median 2.8 m; ground-truth positions project onto their objects)
 PAIR_TOL_S = 0.05             # an RGB frame and a depth frame closer than this are one view
 
 
@@ -72,8 +73,8 @@ class Sequence:
         return sorted(found["2d_raw"]), sorted(found["3d_raw"])
 
     def views(self, limit=None):
-        """1 Hz views, yielded one at a time: the first RGB frame at or after each whole second, its nearest
-        depth frame and pose."""
+        """1 Hz views, yielded one at a time: the first RGB frame at least 1 s after the last view that has a
+        depth frame within 50 ms and a pose, with that depth frame and pose."""
         n = 0
         with zipfile.ZipFile(self.zip_path) as z:
             rgb, depth = self._frames(z)
@@ -82,10 +83,10 @@ class Sequence:
             for ts, name in rgb:
                 if ts < next_t:
                     continue
-                next_t = ts + 1.0 / self.rate_hz
                 j = int(np.abs(dt - ts).argmin())
                 if abs(dt[j] - ts) > PAIR_TOL_S or not (self.pose_t[0] <= ts <= self.pose_t[-1]):
-                    continue
+                    continue                            # try the next frame of this second
+                next_t = ts + 1.0 / self.rate_hz
                 buf = io.BytesIO()
                 Image.open(io.BytesIO(z.read(name))).convert("RGB").save(buf, "JPEG", quality=90)
                 d = np.array(Image.open(io.BytesIO(z.read(depth[j][1])))).astype(float) / DEPTH_SCALE

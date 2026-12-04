@@ -87,11 +87,13 @@ class Memory:
     def log_answer(self, belief, t, p=None, value=None, view=None, model=None):
         self.db.execute("INSERT INTO answers VALUES (?,?,?,?,?,?)", (belief, view, t, p, value, model))
 
-    def add_event(self, belief, old, new, after_t, by_t, evidence=None):
-        eid = self.next_id("E")
+    def add_event(self, belief, old, new, after_t, by_t, evidence=None, t=None):
+        """The change happened after after_t and by by_t; t is when it was recorded (confirmed), by_t if not given.
+        Listed at t, so a question asked before the confirmation does not see it."""
+        eid, t = self.next_id("E"), by_t if t is None else t
         self.db.execute("INSERT INTO events VALUES (?,?,?,?,?,?,?,?)",
-                        (eid, belief, old, new, after_t, by_t, by_t, evidence))
-        self._list(self.anchors_of(belief), "events", by_t, eid)
+                        (eid, belief, old, new, after_t, by_t, t, evidence))
+        self._list(self.anchors_of(belief), "events", t, eid)
         return eid
 
     def add_identity_link(self, obj, point, t, p, evidence=None):

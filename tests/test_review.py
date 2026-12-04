@@ -184,6 +184,30 @@ class Probes(unittest.TestCase):
         r = w.process(View("v", 1.0, b"", blocked, K, DESK_POSE))
         self.assertEqual((r["beliefs"], r["uncovered"], a.calls), ([], [], []))
 
+    def test_far_same_kind_point_does_not_cover(self):
+        far = self.m.add_anchor("far mug", 0.0, kind="cup")
+        self.m.add_belief("The far mug is on the shelf.", 0.0, objects=[far], point=(0.0, 0.0, 30.0))
+        a = self.Author()
+        side = np.eye(4)
+        side[0, 3] = 3.0                                                  # the near mug is out of frame
+        side[2, 3] = -10.0                                                # the far mug projects in, 40 m away
+        r = self.run_view(["cup"], a, pose=side.tolist())
+        self.assertEqual(r["uncovered"], ["cup"])
+
+    def test_null_probe_answer_is_not_yes(self):
+        class NullJev:
+            def __call__(self, qs, view, model):
+                return {k: None for k in qs}, {}
+        w = Writer(self.m, self.Author(), Config(probe_kinds=("laptop",)), jev=NullJev())
+        r = w.process(View("v", 1.0, b"", DEPTH, K, DESK_POSE))
+        self.assertEqual(r["probes_yes"], [])
+
+    def test_new_object_without_a_point_is_not_found(self):
+        a = self.Author({"objects": [{"key": "l", "name": "laptop", "kind": "laptop"}],
+                         "beliefs": [{"text": "The laptop is open.", "objects": ["l"], "pixel": None}]})
+        r = self.run_view(["laptop"], a)
+        self.assertEqual(r["dismissed"], ["laptop"])                      # quiet here, so no new duplicate each view
+
     def test_covered_kind_is_quiet(self):
         a = self.Author()
         r = self.run_view(["cup"], a)

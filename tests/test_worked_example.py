@@ -177,7 +177,9 @@ class WorkedExample(unittest.TestCase):
     def test_no_future_reads(self):
         o1 = self.mem.db.execute("SELECT id FROM anchors WHERE name='headset A'").fetchone()["id"]
         self.assertEqual(self.mem.read(o1, "events", until=clock(11, 0)), [])
-        self.assertEqual(len(self.mem.read(o1, "events", until=clock(11, 29))), 1)
+        self.assertEqual(self.mem.read(o1, "events", until=clock(11, 29)), [])      # seen once at 11:29: not yet known
+        ev = self.mem.read(o1, "events", until=clock(11, 30))                        # confirmed by the 11:30 view
+        self.assertEqual([(e["after_t"], e["by_t"], e["t"]) for e in ev], [(clock(2, 52), clock(11, 29), clock(11, 30))])
 
     def test_where_is_my_headset_reads(self):
         o1 = self.mem.db.execute("SELECT id FROM anchors WHERE name='headset A'").fetchone()["id"]
