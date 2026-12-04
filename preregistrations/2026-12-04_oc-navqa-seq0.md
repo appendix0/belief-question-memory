@@ -131,3 +131,18 @@ sealed_file_set:
   - path: eval/oc_navqa/oc-navqa_data.csv    sha256: 029cfd704c1522a55c26ad49c8daf615c55f22f752c9d013ee43ba283dbf00d2
 sealed_at: 2026-12-04T05:49:59+00:00
 sealed_commit: 707f7afef4357bd2c5a05ab45564e91a69b65348
+
+## AMENDMENT 1
+supersedes: 2026-12-04_oc-navqa-seq0.md @ 8bc4379950470da9945efc0e0fac3b8f67aa94fa5016aea53e11e9995c162f1f
+aborted_at: 2026-12-04T06:21:57+00:00
+abort_reason: No campaign had started. Before the repository was made public its git history was rewritten
+  (author/committer set to the GitHub noreply address; a benchmark name removed from README.md,
+  pilot/config.json and one commit message). Every commit id changed: the sealed commit 707f7af is now
+  b28193a, and the seal commit a54db92 is now 9028e8a (full map: HISTORY_REWRITE.md). No file in the
+  sealed set changed; their sha256 values above still match.
+sealed_set_diff: []
+data_at_abort:
+  attempts_completed: 0 per arm
+  outcomes_inspected: no
+new_sealed_commit: b28193a
+
