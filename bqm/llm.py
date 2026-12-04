@@ -24,6 +24,7 @@ class LLM:
         self.model = model
         self.base_url = base_url or _env("OPENAI_BASE_URL") or "https://api.openai.com/v1"
         self.usage = {"calls": 0, "input_tokens": 0, "output_tokens": 0}
+        self.models_seen = set()   # the model each response reports (the snapshot behind an alias)
 
     def json(self, system, text, images=(), retries=4):
         """One call that must return a JSON object. images: list of JPEG bytes."""
@@ -44,6 +45,7 @@ class LLM:
                 with urllib.request.urlopen(req, timeout=300) as r:
                     out = json.load(r)
                 u = out.get("usage", {})
+                self.models_seen.add(str(out.get("model", "unreported")))
                 self.usage["calls"] += 1
                 self.usage["input_tokens"] += u.get("prompt_tokens", 0)
                 self.usage["output_tokens"] += u.get("completion_tokens", 0)

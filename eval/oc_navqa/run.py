@@ -1,9 +1,10 @@
 """OC-NaVQA on one CODa sequence: build the memory from the 1 Hz walk, then answer each question at its time.
 
-    python eval/oc_navqa/run.py [--seq 0] [--limit-views N] [--limit-questions N] [--out runs/oc_navqa/<run_id>]
+    python eval/oc_navqa/run.py [--arm memory|frames] [--seq 0] [--limit-views N] [--limit-questions N] [--out DIR]
 
-The memory is built once over the whole walk; each question is answered with the memory as of its time
-(the Answerer reads nothing recorded after t_q). Writes, per run directory:
+Arm "memory" (the system): the memory is built once over the whole walk; each question is answered with the memory as of its time
+(the Answerer reads nothing recorded after t_q). Arm "frames" (the comparison): no memory; the same
+answering model gets the frames recorded every 32 s up to t_q (frames.py). Writes, per run directory:
     manifest.json     run id, commit, dirty flag, config, input hashes, counts
     memory.sqlite     the memory; img/ kept observations
     writer_log.jsonl  one line per view (as in demo/view_anchor.py)
@@ -24,6 +25,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import coda  # noqa: E402
+import frames  # noqa: E402
+from bqm import jev as jev_api  # noqa: E402
 from bqm.answer import Answerer  # noqa: E402
 from bqm.llm import LLM  # noqa: E402
 from bqm.store import Memory  # noqa: E402
@@ -34,6 +37,7 @@ QUESTIONS = HERE / "questions_{seq}.json"           # DAAAM data/oc-navqa/questi
 CORRECTED = HERE / "oc-navqa_data.csv"               # DAAAM data/oc-navqa_data.csv (current annotations)
 PREFIX = re.compile(r"current time is ([\d.]+) seconds from start and you are located at \[([\d\., -]+)\]")
 LLM_MODEL = "gpt-5.6-luna"
+FRAMES_STRIDE_S = 32.0      # comparison arm: 820 s / 32 s = at most 26 frames in one answer call
 
 # Appended to each question: the benchmark's answer format, in the benchmark's units.
 FORMAT = {
@@ -97,6 +101,7 @@ def prediction(q, r):
 
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--arm", choices=("memory", "frames"), default="memory")
     ap.add_argument("--seq", type=int, default=0)
     ap.add_argument("--limit-views", type=int)
     ap.add_argument("--limit-questions", type=int)
@@ -111,6 +116,7 @@ def main():
     cfg = Config(probe_kinds=tuple(json.loads((ROOT / "configs/probe_kinds.json").read_text())["kinds"]),
                  probe_template=json.loads((ROOT / "configs/probe_kinds.json").read_text())["template"])
     manifest = {"run_id": run_id, "commit": git("rev-parse", "HEAD"), "dirty": bool(dirty), "dirty_files": dirty,
+                "arm": a.arm, "frames_stride_s": FRAMES_STRIDE_S if a.arm == "frames" else None,
                 "seq": a.seq, "limit_views": a.limit_views, "limit_questions": a.limit_questions,
                 "author_model": LLM_MODEL, "answer_model": LLM_MODEL, "jev_model": cfg.jev_model,
                 "writer_config": cfg.__dict__ | {"probe_kinds": len(cfg.probe_kinds)},
@@ -120,21 +126,26 @@ def main():
                 "started": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2))
 
-    # Write: the whole walk at 1 Hz.
-    views = seqd.views(limit=a.limit_views)
-    mem = Memory(out / "memory.sqlite", gap_s=1.5)
-    author_llm = LLM(LLM_MODEL)
-    w = Writer(mem, LLMAuthor(author_llm, ROOT / "configs/author_prompt.md"), cfg, image_dir=out / "img")
-    with open(out / "writer_log.jsonl", "w") as f:
-        for v in views:
-            rec = w.process(v)
-            f.write(json.dumps({k: rec.get(k) for k in ("view", "t", "beliefs", "author", "created", "keep",
-                                                        "jev_calls", "probes_yes", "uncovered", "dismissed")}
-                               | {"events": [list(e[:3]) for e in rec["events"]]}) + "\n")
+    n_views, author_llm, ans_llm, w, mem = 0, LLM(LLM_MODEL), LLM(LLM_MODEL), None, None
+    if a.arm == "memory":
+        # Write: the whole walk at 1 Hz.
+        mem = Memory(out / "memory.sqlite", gap_s=1.5)
+        w = Writer(mem, LLMAuthor(author_llm, ROOT / "configs/author_prompt.md"), cfg, image_dir=out / "img")
+        with open(out / "writer_log.jsonl", "w") as f:
+            for v in seqd.views(limit=a.limit_views):
+                n_views += 1
+                rec = w.process(v)
+                f.write(json.dumps({k: rec.get(k) for k in ("view", "t", "beliefs", "author", "created", "keep",
+                                                            "jev_calls", "probes_yes", "uncovered", "dismissed")}
+                                   | {"events": [list(e[:3]) for e in rec["events"]]}) + "\n")
+        answerer = Answerer(mem, ans_llm, ROOT / "configs/answer_prompt.md")
+    else:
+        answerer = frames.FramesAnswerer(ans_llm, ROOT / "configs/frames_answer_prompt.md", FRAMES_STRIDE_S)
+        for v in seqd.views(limit=a.limit_views):
+            n_views += 1
+            answerer.offer(v)
 
     # Answer: each question at its own time.
-    ans_llm = LLM(LLM_MODEL)
-    answerer = Answerer(mem, ans_llm, ROOT / "configs/answer_prompt.md")
     with open(out / "answers.jsonl", "w") as f:
         for q in questions:
             before = dict(ans_llm.usage)
@@ -150,9 +161,12 @@ def main():
                                 "error": err, "tokens": {k: ans_llm.usage[k] - before[k] for k in before}},
                                ensure_ascii=False) + "\n")
 
-    manifest |= {"finished": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "views": len(views), "questions": len(questions),
-                 "memory": mem.stats(), "author_llm": author_llm.usage, "answer_llm": ans_llm.usage,
-                 "author_calls": sum(1 for r in w.log if r["author"]), "kept": sum(1 for r in w.log if r["keep"])}
+    manifest |= {"finished": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "views": n_views, "questions": len(questions),
+                 "memory": mem.stats() if mem else None, "author_llm": author_llm.usage, "answer_llm": ans_llm.usage,
+                 "author_calls": sum(1 for r in w.log if r["author"]) if w else 0,
+                 "kept": sum(1 for r in w.log if r["keep"]) if w else len(answerer.frames),
+                 "models_reported": {"jev": sorted(jev_api.MODELS_SEEN), "author": sorted(author_llm.models_seen),
+                                     "answer": sorted(ans_llm.models_seen)}}
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2))
     print(out)
 

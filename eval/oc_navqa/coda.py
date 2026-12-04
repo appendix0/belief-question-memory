@@ -72,8 +72,9 @@ class Sequence:
         return sorted(found["2d_raw"]), sorted(found["3d_raw"])
 
     def views(self, limit=None):
-        """1 Hz views: the first RGB frame at or after each whole second, its nearest depth frame and pose."""
-        out = []
+        """1 Hz views, yielded one at a time: the first RGB frame at or after each whole second, its nearest
+        depth frame and pose."""
+        n = 0
         with zipfile.ZipFile(self.zip_path) as z:
             rgb, depth = self._frames(z)
             dt = np.array([d[0] for d in depth])
@@ -89,8 +90,8 @@ class Sequence:
                 Image.open(io.BytesIO(z.read(name))).convert("RGB").save(buf, "JPEG", quality=90)
                 d = np.array(Image.open(io.BytesIO(z.read(depth[j][1])))).astype(float) / DEPTH_SCALE
                 pose, gap = self.camera_pose(ts)
-                out.append(View(id=f"v{len(out)}", t=round(ts - self.t0, 3), rgb=buf.getvalue(), depth=d,
-                                K=self.K.tolist(), pose=pose.tolist()))
-                if limit and len(out) >= limit:
-                    break
-        return out
+                yield View(id=f"v{n}", t=round(ts - self.t0, 3), rgb=buf.getvalue(), depth=d,
+                           K=self.K.tolist(), pose=pose.tolist())
+                n += 1
+                if limit and n >= limit:
+                    return

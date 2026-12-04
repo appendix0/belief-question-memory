@@ -23,6 +23,9 @@ def _key():
     raise RuntimeError("TYPESAFE_API_KEY not set")
 
 
+MODELS_SEEN = set()   # the model/version each Jev response reports, if any
+
+
 def ask(questions, images=None, state=None, model="jev-latest", retries=5):
     """questions: {name: question}. images: {ref: jpeg_bytes}; refs are placed in state.
 
@@ -43,6 +46,7 @@ def ask(questions, images=None, state=None, model="jev-latest", retries=5):
             req = urllib.request.Request(URL, data=data, headers=headers, method="POST")
             with urllib.request.urlopen(req, timeout=120) as r:
                 out = json.load(r)
+            MODELS_SEEN.add(str(out.get("model") or out.get("version") or "unreported"))
             return out["answers"], out.get("usage", {}), int((time.time() - t0) * 1000)
         except urllib.error.HTTPError as e:
             if e.code in (429, 529, 500, 502, 503) and attempt < retries - 1:

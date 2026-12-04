@@ -80,5 +80,33 @@ class Geometry(unittest.TestCase):
             self.assertLess(np.linalg.norm(T[:3, 3] - np.array(q["at"])), 0.5, q["question"][:60])
 
 
+class FramesArm(unittest.TestCase):
+    """The comparison arm sees every 32nd second up to t_q, nothing later, and its pointing is lifted to 3D."""
+
+    def test_stride_cutoff_and_grounding(self):
+        import frames
+        from bqm.writer import View
+
+        class LLM:
+            def __init__(self):
+                self.seen = None
+            def json(self, system, text, images=()):
+                self.seen = (json.loads(text), len(images))
+                return {"answer": "there", "position": {"frame": "K1", "u": 320, "v": 240}, "value": [0, 0, 0]}
+        llm = LLM()
+        fa = frames.FramesAnswerer(llm, ROOT / "configs/frames_answer_prompt.md", stride_s=32.0)
+        depth = np.full((480, 640), 2.0)
+        K = [[500, 0, 320], [0, 500, 240], [0, 0, 1]]
+        for t in range(0, 200):
+            fa.offer(View(f"v{t}", float(t), b"jpg", depth, K, np.eye(4).tolist()))
+        self.assertEqual([round(v.t) for _, v in fa.frames], [0, 32, 64, 96, 128, 160, 192])
+        r = fa.answer("Where?", tq=100.0)
+        self.assertEqual([f["id"] for f in llm.seen[0]["frames"]], ["K0", "K1", "K2", "K3"])
+        self.assertEqual(llm.seen[1], 4)
+        self.assertEqual(r["position_xyz"], [0.0, 0.0, 2.0])
+        q = {"type": "position", "t_q": 100.0, "answers": {"position": [0, 0, 0]}, "question": "q"}
+        self.assertEqual(run.prediction(q, r), ([0.0, 0.0, 2.0], "pointed"))
+
+
 if __name__ == "__main__":
     unittest.main()
