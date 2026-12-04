@@ -144,7 +144,8 @@ class Answerer:
                 r = self.llm.json(self.system, prompt, images=imgs)
                 r["_fallback"] = True
         pos = r.get("position")
-        if pos and pos.get("observation") in ids:
+        if isinstance(pos, dict) and pos.get("observation") in ids and all(
+                isinstance(pos.get(k), (int, float)) for k in ("u", "v")):
             r["position_xyz"] = self.ground(pos["observation"], pos["u"], pos["v"])
         r["_read"] = {"anchors": anchors, "categories": cats, "images": ids, "memory_chars": len(text),
                       "fallback": bool(r.get("_fallback"))}

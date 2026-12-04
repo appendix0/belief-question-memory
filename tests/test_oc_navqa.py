@@ -108,5 +108,54 @@ class FramesArm(unittest.TestCase):
         self.assertEqual(run.prediction(q, r), ([0.0, 0.0, 2.0], "pointed"))
 
 
+class PrimaryOutcome(unittest.TestCase):
+    """Preregistration §10: a missing answer is wrong, even where DAAAM's placeholder lands within the threshold."""
+
+    def test_missing_is_wrong_near_origin_and_short_duration(self):
+        import primary
+        near = Scoring.q(None, "position", {"position": [0.0, 11.1, 0.0]})       # like SHORT_f2: 11.1 m from origin
+        short = Scoring.q(None, "duration", {"duration": 1.0})                     # like SHORT_39: 1 min
+        self.assertEqual(primary.correct(record(near, {"value": "somewhere"})), 0)
+        self.assertEqual(primary.correct(record(short, {"value": None})), 0)
+        self.assertEqual(primary.correct(record(near, {"value": [0.0, 0.0, 0.0]})), 1)   # a stated answer counts
+        self.assertEqual(primary.correct(record(short, {"value": 70})), 1)
+        self.assertIsNone(primary.correct(record(Scoring.q(None, "text", {"text": ["red"]}), {"value": "red"})))
+
+    def test_run_share_over_non_text_questions(self):
+        import tempfile
+        import primary
+        rows = [record(Scoring.q(None, "binary", {"text": ["yes"]}), {"value": "yes"}),
+                record(Scoring.q(None, "time", {"time": 1.0}), {"value": None}),
+                record(Scoring.q(None, "text", {"text": ["red"]}), {"value": "blue"})]
+        for i, r in enumerate(rows):
+            r["id"] = f"q{i}"
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "answers.jsonl").write_text("\n".join(json.dumps(r) for r in rows))
+            (Path(d) / "manifest.json").write_text(json.dumps({"run_id": "r", "arm": "memory", "commit": "c", "dirty": False}))
+            s = primary.run_share(d)
+        self.assertEqual((s["questions"], s["share_correct"]), (2, 0.5))
+
+
+class MemoryArmPosition(unittest.TestCase):
+    """A malformed position reply must not lose the answer (the frames arm already checks its form)."""
+
+    def test_malformed_position_keeps_stated_value(self):
+        import tempfile
+        from bqm.answer import Answerer
+        from bqm.store import Memory
+
+        class LLM:
+            def json(self, system, text, images=()):
+                return {"answer": "there", "position": [1, 2], "value": [1.0, 2.0, 3.0]}
+        with tempfile.TemporaryDirectory() as d:
+            mem = Memory(Path(d) / "m.sqlite", gap_s=1.5)
+            r = Answerer(mem, LLM(), ROOT / "configs/answer_prompt.md").answer("Where?", 10.0, at=[0, 0, 0])
+            for bad in ({"observation": "F1"}, "F1"):
+                LLM.json = lambda self, s, t, images=(), bad=bad: {"answer": "x", "position": bad, "value": [1, 2, 3]}
+                Answerer(mem, LLM(), ROOT / "configs/answer_prompt.md").answer("Where?", 10.0, at=[0, 0, 0])
+        q = {"type": "position", "t_q": 10.0, "answers": {"position": [0, 0, 0]}, "question": "q"}
+        self.assertEqual(run.prediction(q, r), ([1.0, 2.0, 3.0], "stated"))
+
+
 if __name__ == "__main__":
     unittest.main()
