@@ -1,32 +1,52 @@
-# Belief-Question Memory: verification runs
+# Belief-Question Memory
 
-Private. A first test of belief-question memory: beliefs stored as typed questions,
-re-answered by Jev on every view, with a critic that keeps only views that change or
-add to a belief, organised as object → category → time. Each camera-checkable belief has its own 3D point
-and is asked only when that point is in view.
+A memory for a robot that lives for weeks in a changing space and has to answer people's questions
+about it at any moment.
 
-- Run outputs: https://huggingface.co/datasets/Appendix0/belief-question-memory-runs
+The robot stores what it knows as yes/no questions it keeps asking ("Is the headset on the corner
+desk?"), each tied to a 3D point in the world. On every camera view, a calibrated typed-question model
+(Jev, from TypeSafe) re-answers the beliefs whose points are in view, in one call. A critic keeps an image
+only when a belief changes, something new appears, or a person speaks. Memory is organised as
+object → category → time, and an answer cites the records it used.
+
+This repository is the code for testing that idea, and the record of what has been tested.
+
+## Status
+
+| Step | What | State |
+| --- | --- | --- |
+| 0 | Is Jev calibrated on real indoor frames? (`pilot/run.py`) | Done (NYU Depth v2) |
+| 0b | One open "anything new here?" question as the critic's novelty check (`pilot/novelty.py`) | Failed; dropped |
+| 0c–0e | Probe questions ("A cup is visible", 80 COCO kinds) as the view-finder (`pilot/probe*.py`, `pilot/viewfinder.py`) | Done (COCO, TUM RGB-D); adopted |
+| 1 | Writer on real RGB-D walks (`demo/view_anchor.py`) | Done (TUM RGB-D walks) |
+| 2 | OC-NaVQA, CODa sequence 0: memory vs. every 32nd frame, 3 runs per arm | Preregistered; not yet run |
+
+Results, logs and run outputs (ids, probabilities and logs only, no images) are in the Hugging Face
+dataset [Appendix0/belief-question-memory-runs](https://huggingface.co/datasets/Appendix0/belief-question-memory-runs).
 
 ## Layout
 
-| Folder | Step in the blueprint |
+| Path | What |
 | --- | --- |
-| `pilot/` | Step 0: Jev calibration (go / no-go); 0b: the critic's novelty question (failed; dropped) |
-| `bqm/store.py` | Memory: object → category → time in SQLite; timelines, trails and areas derived on read |
-| `bqm/writer.py` | Step 1: visibility check per belief point, Jev, critic, LLM author |
-| `bqm/answer.py` | Step 2: find anchors, read the needed categories, compute, answer |
-| `demo/` | The writing process on a real RGB-D walk (TUM freiburg1_room) |
-| `tests/` | The sketch's worked example replayed through writer and reader (`python -m unittest`) |
-| `eval/` | Step 3: scoring and comparison (after the benchmark's format is known) |
-| `configs/` | Frozen prompts and thresholds (frozen before the questions are opened) |
-| `data/` | Benchmark recordings, local only, never committed |
-| `runs/` | Run outputs, local; pushed to the HF dataset, never committed |
+| `bqm/writer.py` | Writing process per view: visibility check per belief point, one Jev call (beliefs in view + probes), critic, LLM author |
+| `bqm/store.py` | The memory: object → category → time in SQLite; timelines, trails and areas derived on read |
+| `bqm/answer.py` | Answer process: find the objects, read the needed categories, compute, answer with citations |
+| `bqm/geometry.py`, `bqm/jev.py`, `bqm/llm.py` | Back-projection and reprojection; Jev client; LLM client |
+| `configs/` | Frozen prompts and the probe vocabulary |
+| `pilot/` | Step 0 experiments, each with its frozen config |
+| `demo/` | The writer on TUM RGB-D walks |
+| `eval/oc_navqa/` | OC-NaVQA harness: CODa loader, runner (both arms), scorer; see its README |
+| `preregistrations/` | Sealed preregistration for the OC-NaVQA runs, with its amendments |
+| `tests/` | Worked example, review regressions, harness checks (`python -m unittest discover -s tests`) |
+| `HISTORY_REWRITE.md` | Old → new commit ids after two history rewrites before publication |
 
 ## Setup
 
 ```sh
-cp .env.example .env   # fill in keys; .env is gitignored
+pip install -r requirements.txt
+cp .env.example .env   # TYPESAFE_API_KEY (Jev), OPENAI_API_KEY (author, answerer, judge); .env is gitignored
 ```
 
-The benchmark is unreleased and was obtained from its authors. Do not commit it,
-upload it, or share it.
+Datasets are downloaded into `data/` and never committed or uploaded: CODa (CC BY-NC-SA 4.0), TUM RGB-D,
+NYU Depth v2 and COCO images stay local. OC-NaVQA questions are copied from
+[MIT-SPARK/DAAAM](https://github.com/MIT-SPARK/DAAAM) (BSD-3-Clause).
