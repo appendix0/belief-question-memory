@@ -158,5 +158,71 @@ class HybridReader(unittest.TestCase):
         self.assertEqual(r["answer"], "I cannot tell.")
 
 
+class ReviewFixes(unittest.TestCase):
+    """The code-review findings of 2026-12-06, one test each."""
+
+    def setUp(self):
+        HybridReader.setUp(self)                          # the same small memory as the reader tests
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def reader(self, script, **kw):
+        return HybridReader.reader(self, script, **kw)
+
+    def test_frames_k1_tool_errors_string_crop_and_empty_scan(self):
+        Path(self.m.db.execute("SELECT rgb FROM observations WHERE id='F6'").fetchone()["rgb"]).unlink()  # broken file
+        script = [{"calls": [{"tool": "frames", "args": {"place": "plaza", "k": 1}},
+                             {"tool": "look", "args": {"ids": ["F6"]}},
+                             {"tool": "look", "args": {"ids": ["thumb:v4"], "crop": ["0.2", "0.3", "0.8", "0.9"]}},
+                             {"tool": "scan", "args": {"statement": "x", "among": ["nope"]}}]},
+                  {"answer": "done", "value": "x"}]
+        h, llm = self.reader(script)
+        r = h.answer("Q?", 19.0)
+        res = [c["result"] for c in llm.prompts[1]["transcript"]]
+        self.assertEqual([f["id"] for f in res[0]], ["thumb:v16"])          # k=1: the latest, no ZeroDivisionError
+        self.assertIn("look failed: FileNotFoundError", res[1]["error"])   # an error result, not a lost question
+        self.assertEqual(res[2]["attached_next_round"], ["thumb:v4"])       # string crop converted, not a crash
+        self.assertIn("no scan was spent", res[3])
+        self.assertEqual(r["_read"]["left"]["scans"], 4)
+
+    def test_text_answer_without_value_is_accepted(self):
+        h, llm = self.reader([{"answer": "a red bench"}])
+        r = h.answer("Q?", 19.0, qtype="text")
+        self.assertFalse(r["_read"].get("sent_back"))
+        self.assertEqual(len(llm.prompts), 1)
+
+
+class RunnerAndLoader(unittest.TestCase):
+    def test_memory_arm_readers(self):
+        sys.path.insert(0, str(ROOT / "eval/oc_navqa"))
+        import run
+        self.assertEqual(run.check_readers("memory", "records,hybrid"), ["records", "hybrid"])
+        self.assertEqual(run.check_readers("frames", "records"), ["frames"])
+        for bad in ("frames", "records,frames", ""):
+            with self.assertRaises(SystemExit):
+                run.check_readers("memory", bad)
+
+    def test_one_frame_per_second_after_a_gap(self):
+        sys.path.insert(0, str(ROOT / "eval/oc_navqa"))
+        import coda_rect
+        s = coda_rect.RectSequence.__new__(coda_rect.RectSequence)
+        s.rate_hz = 1.0
+        s.frame_t = np.r_[np.arange(0, 3, 0.1), np.arange(8, 11, 0.1)]       # a 5 s gap after 2.9 s
+        s.pose_t = np.array([0.0, 20.0])
+        t = s.frame_t[s.selected()]
+        self.assertTrue(np.all(np.diff(t) >= 0.99), t)
+        self.assertEqual(len(t), 6)
+
+    def test_pilot_box_partly_in_view_is_ignored_not_negative(self):
+        sys.path.insert(0, str(ROOT / "eval/oc_navqa"))
+        import scan_pilot
+        P = np.array([[500, 0, 320, 0], [0, 500, 240, 0], [0, 0, 1, 0]], float)      # camera looks along +z
+        long_rail = {"cX": 4.0, "cY": 0.0, "cZ": 5.0, "l": 9.0, "w": 0.2, "h": 1.0, "y": 0.0}   # centre off-screen
+        self.assertTrue(scan_pilot.corners_in_view(P, long_rail, 640, 480))
+        far_left = {"cX": -40.0, "cY": 0.0, "cZ": 5.0, "l": 1.0, "w": 1.0, "h": 1.0, "y": 0.0}
+        self.assertFalse(scan_pilot.corners_in_view(P, far_left, 640, 480))
+
+
 if __name__ == "__main__":
     unittest.main()

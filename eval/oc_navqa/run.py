@@ -6,7 +6,8 @@
 Sequence 0 is read from its ZED archive (coda.py); every other sequence from the rectified left camera with
 LiDAR depth (coda_rect.py; fetch it first). Arm "memory" builds the memory once and answers every question with
 each reader in --readers on that same memory: "records" (bqm/answer.py, one call) and/or "hybrid"
-(bqm/hybrid.py, rounds of tool calls). Each reader writes <run>/<reader>/answers.jsonl and manifest.json.
+(bqm/hybrid.py, rounds of tool calls). Each reader writes <run>/<reader>/answers.jsonl and manifest.json; score a memory run per reader
+(score.py <run>/records, score.py <run>/hybrid). Arm "frames" writes answers.jsonl in the run directory itself.
 
 Arm "memory" (the system): the memory is built once over the whole walk; each question is answered with the memory as of its time
 (the Answerer reads nothing recorded after t_q). Arm "frames" (the comparison): no memory; the same
@@ -15,7 +16,6 @@ answering model gets the frames recorded every 32 s up to t_q (frames.py). Write
     memory.sqlite     the memory; img/ kept observations
     writer_log.jsonl  one line per view (as in demo/view_anchor.py)
     answers.jsonl     one line per question: id, type, question, prediction, raw answer, read stats, tokens
-Score with eval/oc_navqa/score.py <run dir>.
 """
 import argparse
 import hashlib
@@ -107,6 +107,16 @@ def prediction(q, r):
     return (str(v) if v is not None else r.get("answer")), "stated"
 
 
+def check_readers(arm, readers):
+    """The memory arm's readers: records and/or hybrid; the frames arm has its own one."""
+    if arm == "frames":
+        return ["frames"]
+    rs = [r for r in readers.split(",") if r]
+    if not rs or not all(r in ("records", "hybrid") for r in rs):
+        raise SystemExit(f"--readers for the memory arm: records and/or hybrid, not {readers!r}")
+    return rs
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--arm", choices=("memory", "frames"), default="memory")
@@ -120,8 +130,7 @@ def main():
     out = Path(a.out) if a.out else ROOT / "runs/oc_navqa" / run_id
     out.mkdir(parents=True, exist_ok=False)
     dirty = git("status", "--porcelain", "--", "bqm", "configs", "eval/oc_navqa")
-    readers = [r for r in a.readers.split(",") if r] if a.arm == "memory" else ["frames"]
-    assert all(r in ("records", "hybrid", "frames") for r in readers), readers
+    readers = check_readers(a.arm, a.readers)
     seqd = coda.Sequence(a.seq) if a.seq == 0 else coda_rect.RectSequence(a.seq)
     questions = load_questions(a.seq)[: a.limit_questions]
     cfg = Config(probe_kinds=tuple(json.loads((ROOT / "configs/probe_kinds.json").read_text())["kinds"]),
@@ -174,7 +183,8 @@ def main():
             for q in questions:
                 before = dict(llm.usage)
                 try:
-                    r = answerer.answer(q["question"] + "\n" + FORMAT[q["type"]], q["t_q"], at=q["at"])
+                    kw = {"qtype": q["type"]} if name == "hybrid" else {}
+                    r = answerer.answer(q["question"] + "\n" + FORMAT[q["type"]], q["t_q"], at=q["at"], **kw)
                     err = None
                 except Exception as e:                     # recorded, scored as no answer
                     r, err = {}, f"{type(e).__name__}: {e}"

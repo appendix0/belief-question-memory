@@ -166,7 +166,10 @@ class RectSequence:
                 continue
             if nxt is None or t >= nxt - 1e-6:
                 out.append(i)
-                nxt = (t if nxt is None else nxt) + 1.0 / self.rate_hz
+                step = 1.0 / self.rate_hz
+                nxt = t + step if nxt is None else nxt + step
+                while nxt <= t + 1e-6:              # after a gap, move the grid past this frame: one per step
+                    nxt += step
         return out
 
     def views(self, limit=None):

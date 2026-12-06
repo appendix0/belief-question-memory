@@ -67,6 +67,8 @@ class HybridReader:
     def _spread(xs, k):
         if len(xs) <= k:
             return xs
+        if k == 1:
+            return xs[-1:]                       # one frame: the latest
         return [xs[i] for i in sorted({round(j * (len(xs) - 1) / (k - 1)) for j in range(k)})]
 
     # ---------- tools ----------
@@ -131,8 +133,11 @@ class HybridReader:
             return "scan budget used up"
         if not isinstance(statement, str) or not statement.strip():
             return "scan needs a statement"
+        among = among if isinstance(among, list) else None
+        if not scan_mod.items(self.mem, tq, among):
+            return "no frame matches `among` (use ids from frames()); no scan was spent"
         self.left["scans"] -= 1
-        r = scan_mod.scan(self.mem, statement.strip(), tq, self.jev, among=among if isinstance(among, list) else None)
+        r = scan_mod.scan(self.mem, statement.strip(), tq, self.jev, among=among)
         self.log["scans"].append({"statement": statement, "frames": len(r)})
         return {"statement": statement, "frames_scanned": len(r),
                 "best": [self._describe(self._items(tq)[x["id"]]) | {"p": x["p"]} for x in r[:10]]}
@@ -147,10 +152,10 @@ class HybridReader:
                 break
             x = items[i]
             im = Image.open(x["path"]).convert("RGB")
-            if isinstance(crop, list) and len(crop) == 4 and all(_num(c, 0, 1) is not None for c in crop) \
-                    and crop[0] < crop[2] and crop[1] < crop[3]:
+            c = [_num(v, 0, 1) for v in crop] if isinstance(crop, list) and len(crop) == 4 else None
+            if c and all(v is not None for v in c) and c[0] < c[2] and c[1] < c[3]:
                 w, h = im.size
-                im = im.crop((int(crop[0] * w), int(crop[1] * h), int(crop[2] * w), int(crop[3] * h)))
+                im = im.crop((int(c[0] * w), int(c[1] * h), int(c[2] * w), int(c[3] * h)))
             if size == "small" and max(im.size) > SMALL_PX:
                 f = SMALL_PX / max(im.size)
                 im = im.resize((round(im.width * f), round(im.height * f)), Image.BILINEAR)
@@ -186,9 +191,12 @@ class HybridReader:
             return getattr(self, "t_" + c["tool"])(tq, **args)
         except TypeError as e:
             return {"error": f"bad arguments for {c['tool']}: {e}"}
+        except Exception as e:               # one failed tool call is a result, never the end of the question
+            return {"error": f"{c['tool']} failed: {type(e).__name__}: {e}"}
 
     # ---------- the loop ----------
-    def answer(self, question, tq, history=(), at=None):
+    def answer(self, question, tq, history=(), at=None, qtype=None):
+        """qtype: the question's type, if known; a "text" answer needs no structured value."""
         self.left = dict(self.budget)
         self.pending, self.log = [], {"rounds": 0, "calls": [], "looked": [], "scans": [], "points": []}
         here = self.mem.robot_position(tq) if at is None else np.asarray(at, float)
@@ -214,7 +222,8 @@ class HybridReader:
             calls = r.get("calls") if isinstance(r.get("calls"), list) else []
             searched = any(c in ("scan", "frames") for c in self.log["calls"])
             v = r.get("value")
-            no_value = v is None or (isinstance(v, list) and all(x is None for x in v))
+            no_value = (v is None or (isinstance(v, list) and all(x is None for x in v))) and not (
+                qtype == "text" and isinstance(r.get("answer"), str) and r["answer"].strip())
             why = None
             if searched and not self.log["looked"]:
                 why = "you found candidate frames but looked at none; look() at the best first"
