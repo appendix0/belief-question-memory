@@ -51,6 +51,8 @@ class Config:
     no_split_kinds: tuple = ("person", "dining table", "bed", "couch", "refrigerator")   # large or moving; None too
     places: bool = True           # the place buffer (off = objects only, as before it)
     place_near_m: float = 20.0    # a known place is asked again where the robot is within this of where it was in it
+    thumb_s: float = 4.0          # a thumbnail every this many seconds, whatever the critic decides (0 = none)
+    thumb_short_px: int = 320     # thumbnail short side (Jev rejects images whose short side is under ~300 px)
 
 
 def jev_call(questions, view, model):
@@ -72,6 +74,7 @@ class Writer:
     place_no: int = 0                               # confident "no" in a row for the current place
     place_no_t: float = None                        # the first view of that run
     place_asked_t: float = None                     # last author call for a place not yet confirmed (back-off)
+    thumb_t: float = None                           # when the last thumbnail was kept
 
     def _visible(self, xyz, view):
         c = self.cfg
@@ -83,6 +86,8 @@ class Writer:
         m, c = self.mem, self.cfg
         rec = {"view": view.id, "t": view.t, "jev_calls": 0, "author": None, "events": [], "keep": []}
         m.log_view(view.id, view.t, view.pose)
+        if self.image_dir and c.thumb_s and (self.thumb_t is None or view.t - self.thumb_t >= c.thumb_s - 1e-6):
+            self._thumb(view)
         seen = [b for b in m.checkable_beliefs() if self._visible((b["x"], b["y"], b["z"]), view)]
         in_view = list(dict.fromkeys(a for b in seen for a in m.anchors_of(b["id"])))
         rec["beliefs"], rec["in_view"] = [b["id"] for b in seen], in_view
@@ -332,6 +337,18 @@ class Writer:
         splits.setdefault(aid, []).append(new)
         ids[f"split:{new}"] = new                  # counts as created: its kind is found, not dismissed
         return new
+
+    def _thumb(self, view):
+        im = Image.open(io.BytesIO(view.rgb)).convert("RGB")
+        f = self.cfg.thumb_short_px / min(im.size)
+        if f < 1:
+            im = im.resize((round(im.width * f), round(im.height * f)), Image.BILINEAR)
+        d = self.image_dir / "thumbs"
+        d.mkdir(parents=True, exist_ok=True)
+        path = d / f"{view.id}.jpg"
+        im.save(path, "JPEG", quality=85)
+        self.mem.add_thumb(view.id, view.t, str(path))
+        self.thumb_t = view.t
 
     def _keep(self, view, why, anchors):
         m = self.mem

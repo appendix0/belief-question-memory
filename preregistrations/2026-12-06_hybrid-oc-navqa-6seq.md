@@ -50,13 +50,20 @@ often correctly than the same memory read once through its records, and than a r
 ## 5. Prompt provenance — MUST
 
 - Frozen before Step 0 ends: `configs/author_prompt.md`, `configs/answer_prompt.md`,
-  `configs/frames_answer_prompt.md`, `configs/probe_kinds.json`, the hybrid reader prompt [CLARIFY: not yet
-  written], and the answer-format strings in `eval/oc_navqa/run.py` (`FORMAT`).
+  `configs/frames_answer_prompt.md`, `configs/probe_kinds.json`, `configs/hybrid_prompt.md`, and the
+  answer-format strings in `eval/oc_navqa/run.py` (`FORMAT`).
 - History since the sequence-0 seal (TUM walks and scripted tests only, never these sequences): author prompt —
   places section added, place statements shortened after the TUM long_office smoke (long statements gave
   unsure answers), identity checks no longer scored; answer prompt — robot path, places and image checks
   described; router — `look_for` added and its wording tightened.
-- The hybrid prompt will have one version; variants tried before the seal are listed here [CLARIFY at seal].
+- Hybrid prompt (`configs/hybrid_prompt.md`) and reader (`bqm/hybrid.py`), developed 2026-12-06 on a writer
+  smoke of the first 40 views of sequence 3 with three questions of my own (never OC-NaVQA questions):
+  v1 (no "JSON" word: the API refused json mode) → v2 answered without searching → v3 adds a memory overview
+  in round 1 and "never say the memory does not settle it before searching" → v4 shows rounds left and "look
+  at candidates before answering; point into a full frame for positions" (still answered without looking) →
+  code guard: an answer after scan/frames with no image looked at, or with no value, goes back once per
+  question → records show each belief's 3D point ("about the point (x, y, z)"), for both readers. Further
+  variants before the seal are listed here.
 
 ## 6. Pilot history — MUST
 
@@ -69,6 +76,8 @@ often correctly than the same memory read once through its records, and than a r
 | Place/movement smokes, TUM long_office (3 runs) | 84 views each, 2 live questions | no | yes |
 | Other memory systems' published OC-NaVQA results | aggregate scores over all 7 sequences; per-question rows read for sequence 0 only | aggregate only | aggregate scores seen; no per-question outcome of sequences 3–22 read |
 | CODa sequence 3 zip listing | file list only | yes | no images, no questions answered |
+| Loader check, sequence 3 | question positions vs poses (median 0.14 m, max 2.4 m); one depth overlay looked at | yes | geometry only, no answer |
+| Hybrid development smoke, sequence 3 | writer on the first 40 views; 3 questions of my own (where was I, bicycles, door colour) | yes (first 40 s of frames) | yes, my questions only; no OC-NaVQA question read or answered |
 
 ## 7. Condition grid — MUST
 
@@ -84,7 +93,8 @@ OC-NaVQA, CODa sequences 3, 4, 6, 16, 21, 22: 30 questions each (`questions/<seq
 and the current corrected `oc-navqa_data.csv` from MIT-SPARK/DAAAM `data/`, pinned by sha256 at seal).
 Frames: the rectified left camera (`2d_rect/cam0`), one per second (the first frame at or after each second).
 Depth: the LiDAR scan (`3d_comp/os1`) nearest in time, projected into cam0 with CODa's `calib_os1_to_cam0`,
-small holes filled [CLARIFY: fill rule, e.g. nearest valid depth within N px; fixed in the loader before Step 0].
+holes filled with the smallest depth within 3 px (`coda_rect.fill`, the OS1-128 beams fall about 5 px apart in
+cam0); thumbnails are 320 px on their short side (Jev refuses images whose short side is under about 300 px).
 Poses: `dense_global`, as DAAAM evaluates. Fetched by HTTP range from the CODa server; frames are never uploaded.
 
 ## 9. Referee protocol — MUST
@@ -137,9 +147,9 @@ task set (the pilot reads no question or answer).
 
 ## 15. Sealed file set (declared; hashed at seal)
 
-`bqm/answer.py bqm/geometry.py bqm/jev.py bqm/llm.py bqm/movement.py bqm/store.py bqm/writer.py`, the hybrid
-reader module [CLARIFY: path], `configs/author_prompt.md configs/answer_prompt.md configs/frames_answer_prompt.md
-configs/probe_kinds.json`, the hybrid prompt, `eval/oc_navqa/{coda.py, frames.py, run.py, score.py, primary.py}`,
+`bqm/answer.py bqm/geometry.py bqm/jev.py bqm/llm.py bqm/movement.py bqm/store.py bqm/writer.py`, `bqm/hybrid.py bqm/scan.py`, `configs/author_prompt.md configs/answer_prompt.md configs/frames_answer_prompt.md
+configs/probe_kinds.json configs/hybrid_prompt.md`, `eval/oc_navqa/{coda.py, coda_rect.py, frames.py, run.py,
+score.py, primary.py}`,
 and the question files.
 
 ## 16. Later (not in this study)

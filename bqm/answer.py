@@ -87,6 +87,8 @@ class Answerer:
             for b in m.read(aid, "beliefs", tq):
                 cur, cur_t = m.current(b["id"], tq)
                 line = f"- belief {b['id']}: \"{b['text']}\" [{b['source']}] now: {cur or 'unknown'}"
+                if b["x"] is not None:
+                    line += f", about the point ({b['x']:.1f}, {b['y']:.1f}, {b['z']:.1f})"
                 if cur_t is not None:
                     line += f" (last confident {_ts(cur_t)})"
                 lines.append(line)

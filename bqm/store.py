@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS views (id TEXT PRIMARY KEY, t REAL, pose TEXT, place 
 CREATE INDEX IF NOT EXISTS views_place ON views (place, t);
 CREATE TABLE IF NOT EXISTS places (id TEXT PRIMARY KEY, name TEXT, description TEXT, statement TEXT, born_t REAL,
   evidence TEXT);
+CREATE TABLE IF NOT EXISTS thumbs (view TEXT PRIMARY KEY, t REAL, path TEXT);
 CREATE TABLE IF NOT EXISTS answers (belief TEXT, view TEXT, t REAL, p REAL, value TEXT, model TEXT);
 CREATE INDEX IF NOT EXISTS answers_bt ON answers (belief, t);
 CREATE TABLE IF NOT EXISTS events (
@@ -95,6 +96,14 @@ class Memory:
         pid = self.next_id("P")
         self.db.execute("INSERT INTO places VALUES (?,?,?,?,?,?)", (pid, name, description, statement, t, evidence))
         return pid
+
+    def add_thumb(self, vid, t, path):
+        """A small image of this view (no depth), kept every few seconds whatever the critic decides."""
+        self.db.execute("INSERT OR REPLACE INTO thumbs VALUES (?,?,?)", (vid, t, path))
+
+    def thumbs(self, until=None):
+        q = "SELECT * FROM thumbs" + (" WHERE t<=?" if until is not None else "") + " ORDER BY t"
+        return [dict(r) for r in self.db.execute(q, [until] if until is not None else [])]
 
     def label_view(self, vid, place, p=None):
         """Where the robot was at this view, with Jev's probability for that place's statement."""
@@ -275,4 +284,4 @@ class Memory:
     def stats(self):
         return {c: self.db.execute(f"SELECT COUNT(*) n FROM {c}").fetchone()["n"]
                 for c in ("anchors", "beliefs", "views", "answers", "events", "identity_links", "observations", "turns",
-                          "places")}
+                          "places", "thumbs")}

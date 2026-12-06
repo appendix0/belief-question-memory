@@ -1,6 +1,12 @@
 """OC-NaVQA on one CODa sequence: build the memory from the 1 Hz walk, then answer each question at its time.
 
-    python eval/oc_navqa/run.py [--arm memory|frames] [--seq 0] [--limit-views N] [--limit-questions N] [--out DIR]
+    python eval/oc_navqa/run.py [--arm memory|frames] [--readers records,hybrid] [--seq 0] [--limit-views N]
+                                [--limit-questions N] [--out DIR]
+
+Sequence 0 is read from its ZED archive (coda.py); every other sequence from the rectified left camera with
+LiDAR depth (coda_rect.py; fetch it first). Arm "memory" builds the memory once and answers every question with
+each reader in --readers on that same memory: "records" (bqm/answer.py, one call) and/or "hybrid"
+(bqm/hybrid.py, rounds of tool calls). Each reader writes <run>/<reader>/answers.jsonl and manifest.json.
 
 Arm "memory" (the system): the memory is built once over the whole walk; each question is answered with the memory as of its time
 (the Answerer reads nothing recorded after t_q). Arm "frames" (the comparison): no memory; the same
@@ -25,9 +31,11 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import coda  # noqa: E402
+import coda_rect  # noqa: E402
 import frames  # noqa: E402
 from bqm import jev as jev_api  # noqa: E402
 from bqm.answer import Answerer  # noqa: E402
+from bqm.hybrid import HybridReader  # noqa: E402
 from bqm.llm import LLM  # noqa: E402
 from bqm.store import Memory  # noqa: E402
 from bqm.writer import Config, LLMAuthor, Writer  # noqa: E402
@@ -102,6 +110,7 @@ def prediction(q, r):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--arm", choices=("memory", "frames"), default="memory")
+    ap.add_argument("--readers", default="records")
     ap.add_argument("--seq", type=int, default=0)
     ap.add_argument("--limit-views", type=int)
     ap.add_argument("--limit-questions", type=int)
@@ -111,22 +120,27 @@ def main():
     out = Path(a.out) if a.out else ROOT / "runs/oc_navqa" / run_id
     out.mkdir(parents=True, exist_ok=False)
     dirty = git("status", "--porcelain", "--", "bqm", "configs", "eval/oc_navqa")
-    seqd = coda.Sequence(a.seq)
+    readers = [r for r in a.readers.split(",") if r] if a.arm == "memory" else ["frames"]
+    assert all(r in ("records", "hybrid", "frames") for r in readers), readers
+    seqd = coda.Sequence(a.seq) if a.seq == 0 else coda_rect.RectSequence(a.seq)
     questions = load_questions(a.seq)[: a.limit_questions]
     cfg = Config(probe_kinds=tuple(json.loads((ROOT / "configs/probe_kinds.json").read_text())["kinds"]),
                  probe_template=json.loads((ROOT / "configs/probe_kinds.json").read_text())["template"])
     manifest = {"run_id": run_id, "commit": git("rev-parse", "HEAD"), "dirty": bool(dirty), "dirty_files": dirty,
-                "arm": a.arm, "frames_stride_s": FRAMES_STRIDE_S if a.arm == "frames" else None,
+                "arm": a.arm, "readers": readers, "frames_stride_s": FRAMES_STRIDE_S if a.arm == "frames" else None,
                 "seq": a.seq, "limit_views": a.limit_views, "limit_questions": a.limit_questions,
                 "author_model": LLM_MODEL, "answer_model": LLM_MODEL, "jev_model": cfg.jev_model,
                 "writer_config": cfg.__dict__ | {"probe_kinds": len(cfg.probe_kinds)},
                 "inputs": {p.name: sha256(p) for p in (Path(str(QUESTIONS).format(seq=a.seq)), CORRECTED,
                                                         seqd.dir / "poses/dense_global" / f"{a.seq}.txt")}
-                | {"zip_bytes": seqd.zip_path.stat().st_size},
+                | ({"zip_bytes": seqd.zip_path.stat().st_size} if a.seq == 0
+                   else {"members.json": sha256(seqd.dir / "members.json"), "selected_frames": len(seqd.selected())}),
                 "started": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2))
 
-    n_views, author_llm, ans_llm, w, mem = 0, LLM(LLM_MODEL), LLM(LLM_MODEL), None, None
+    n_views, author_llm, w, mem = 0, LLM(LLM_MODEL), None, None
+    llms = {r: LLM(LLM_MODEL) for r in readers}
+    jev_check = lambda stmt, jpeg: jev_api.check(stmt, jpeg, cfg.jev_model)   # noqa: E731
     if a.arm == "memory":
         # Write: the whole walk at 1 Hz.
         mem = Memory(out / "memory.sqlite", gap_s=1.5)
@@ -139,37 +153,53 @@ def main():
                                                             "jev_calls", "probes_yes", "uncovered", "dismissed", "place",
                                                             "left_place", "returned_to")}
                                    | {"events": [list(e[:3]) for e in rec["events"]]}) + "\n")
-        answerer = Answerer(mem, ans_llm, ROOT / "configs/answer_prompt.md",
-                            jev=lambda stmt, jpeg: jev_api.check(stmt, jpeg, cfg.jev_model))   # question-time check
+        answerers = {}
+        if "records" in readers:
+            answerers["records"] = Answerer(mem, llms["records"], ROOT / "configs/answer_prompt.md", jev=jev_check)
+        if "hybrid" in readers:
+            answerers["hybrid"] = HybridReader(mem, llms["hybrid"], ROOT / "configs/hybrid_prompt.md", jev_check)
     else:
-        answerer = frames.FramesAnswerer(ans_llm, ROOT / "configs/frames_answer_prompt.md", FRAMES_STRIDE_S)
+        fa = frames.FramesAnswerer(llms["frames"], ROOT / "configs/frames_answer_prompt.md", FRAMES_STRIDE_S)
         for v in seqd.views(limit=a.limit_views):
             n_views += 1
-            answerer.offer(v)
+            fa.offer(v)
+        answerers = {"frames": fa}
 
-    # Answer: each question at its own time.
-    with open(out / "answers.jsonl", "w") as f:
-        for q in questions:
-            before = dict(ans_llm.usage)
-            try:
-                r = answerer.answer(q["question"] + "\n" + FORMAT[q["type"]], q["t_q"], at=q["at"])
-                err = None
-            except Exception as e:                     # recorded, scored as no answer
-                r, err = {}, f"{type(e).__name__}: {e}"
-            pred, how = prediction(q, r)
-            f.write(json.dumps({"id": q["id"], "type": q["type"], "t_q": q["t_q"], "question": q["question"],
-                                "answers": q["answers"], "prediction": pred, "prediction_from": how,
-                                "raw": {k: v for k, v in r.items() if k != "_read"}, "read": r.get("_read"),
-                                "error": err, "tokens": {k: ans_llm.usage[k] - before[k] for k in before}},
-                               ensure_ascii=False) + "\n")
+    # Answer: each question at its own time, by each reader (frames arm: in the run directory itself).
+    for name, answerer in answerers.items():
+        d = out / name if a.arm == "memory" else out
+        d.mkdir(exist_ok=True)
+        llm = llms[name]
+        with open(d / "answers.jsonl", "w") as f:
+            for q in questions:
+                before = dict(llm.usage)
+                try:
+                    r = answerer.answer(q["question"] + "\n" + FORMAT[q["type"]], q["t_q"], at=q["at"])
+                    err = None
+                except Exception as e:                     # recorded, scored as no answer
+                    r, err = {}, f"{type(e).__name__}: {e}"
+                pred, how = prediction(q, r)
+                f.write(json.dumps({"id": q["id"], "type": q["type"], "t_q": q["t_q"], "question": q["question"],
+                                    "answers": q["answers"], "prediction": pred, "prediction_from": how,
+                                    "raw": {k: v for k, v in r.items() if k != "_read"}, "read": r.get("_read"),
+                                    "error": err, "tokens": {k: llm.usage[k] - before[k] for k in before}},
+                                   ensure_ascii=False, default=str) + "\n")
+        if a.arm == "memory":
+            (d / "manifest.json").write_text(json.dumps(manifest | {"arm": name, "run_id": f"{run_id}_{name}",
+                                                                    "answer_llm": llm.usage}, indent=2))
 
     manifest |= {"finished": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "views": n_views, "questions": len(questions),
-                 "memory": mem.stats() if mem else None, "author_llm": author_llm.usage, "answer_llm": ans_llm.usage,
+                 "memory": mem.stats() if mem else None, "author_llm": author_llm.usage,
+                 "answer_llm": {r: llms[r].usage for r in readers},
                  "author_calls": sum(1 for r in w.log if r["author"]) if w else 0,
-                 "kept": sum(1 for r in w.log if r["keep"]) if w else len(answerer.frames),
+                 "kept": sum(1 for r in w.log if r["keep"]) if w else len(answerers["frames"].frames),
                  "models_reported": {"jev": sorted(jev_api.MODELS_SEEN), "author": sorted(author_llm.models_seen),
-                                     "answer": sorted(ans_llm.models_seen)}}
+                                     "answer": sorted(set().union(*(llms[r].models_seen for r in readers)))}}
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2))
+    for name in (readers if a.arm == "memory" else []):   # the readers' manifests get the finished counts too
+        m = json.loads((out / name / "manifest.json").read_text())
+        (out / name / "manifest.json").write_text(json.dumps(manifest | {"arm": name, "run_id": m["run_id"],
+                                                                         "answer_llm": llms[name].usage}, indent=2))
     print(out)
 
 
