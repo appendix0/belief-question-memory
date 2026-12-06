@@ -57,3 +57,9 @@ def ask(questions, images=None, state=None, model="jev-latest", retries=5):
 
 def noul(text):
     return {"type": "noul", "instructions": text}
+
+
+def check(statement, jpeg, model="jev-latest"):
+    """One image, one statement: Jev's probability that the picture shows it (the question-time check)."""
+    ans, _, _ = ask({"q": noul(statement)}, images={"photo": jpeg}, model=model)
+    return ans["q"]["noul"]

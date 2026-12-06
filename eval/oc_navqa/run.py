@@ -136,9 +136,11 @@ def main():
                 n_views += 1
                 rec = w.process(v)
                 f.write(json.dumps({k: rec.get(k) for k in ("view", "t", "beliefs", "author", "created", "keep",
-                                                            "jev_calls", "probes_yes", "uncovered", "dismissed")}
+                                                            "jev_calls", "probes_yes", "uncovered", "dismissed", "place",
+                                                            "left_place", "returned_to")}
                                    | {"events": [list(e[:3]) for e in rec["events"]]}) + "\n")
-        answerer = Answerer(mem, ans_llm, ROOT / "configs/answer_prompt.md")
+        answerer = Answerer(mem, ans_llm, ROOT / "configs/answer_prompt.md",
+                            jev=lambda stmt, jpeg: jev_api.check(stmt, jpeg, cfg.jev_model))   # question-time check
     else:
         answerer = frames.FramesAnswerer(ans_llm, ROOT / "configs/frames_answer_prompt.md", FRAMES_STRIDE_S)
         for v in seqd.views(limit=a.limit_views):

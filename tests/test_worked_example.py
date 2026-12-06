@@ -93,7 +93,7 @@ class WorkedExample(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.mem = Memory(Path(cls.tmp.name) / "m.sqlite", gap_s=120)  # views here are 60 s apart
         cls.author = ScriptedAuthor()
-        w = Writer(cls.mem, cls.author, Config(safety_net_s=2 * H, probe_kinds=("tv", "headset")),
+        w = Writer(cls.mem, cls.author, Config(safety_net_s=2 * H, probe_kinds=("tv", "headset"), places=False),
                    image_dir=Path(cls.tmp.name) / "img", jev=ScriptedJev())
 
         def view(t, pose=DESK_POSE):
@@ -157,9 +157,11 @@ class WorkedExample(unittest.TestCase):
         self.assertEqual(len(self.recs), 16)                          # 16 views, 5 kept
 
     def test_identity_link(self):
+        """The author's proposal is recorded with where and when; Jev does not score identity."""
         l = self.mem.db.execute("SELECT * FROM identity_links").fetchone()
-        self.assertAlmostEqual(l["p"], 0.70)
+        self.assertIsNone(l["p"])
         self.assertEqual(l["t"], clock(13, 10))
+        self.assertIsNotNone(l["x"])
 
     def test_categories_under_headset(self):
         o1 = self.mem.db.execute("SELECT id FROM anchors WHERE name='headset A'").fetchone()["id"]
@@ -188,7 +190,8 @@ class WorkedExample(unittest.TestCase):
         r = a.answer("Where's my headset?", clock(15, 0))
         mem_text = __import__("json").loads(llm.last)["memory"]
         self.assertIn("went yes -> no, after 172:00, by 689:00", mem_text)   # 02:52, 11:29 as mm:ss
-        self.assertIn("p = 0.70", mem_text)
+        self.assertIn("proposed sighting of object", mem_text)
+        self.assertIn("m from its nearest belief point (not verified)", mem_text)
         self.assertIn("Who owns headset A?", mem_text)
         self.assertIn("now: user", mem_text)
         self.assertIn("yes/no changes: 1", mem_text)

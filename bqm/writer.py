@@ -1,9 +1,16 @@
 """Writing process (sketch 4.1): visibility check -> Jev -> critic -> LLM author (only when called).
 
 Each camera-checkable belief has its own 3D point; a belief is asked only when its point is in view
-and not blocked. Anchors are objects only. New objects are found by probe questions (step 0e): in the
-same Jev call, one atomic "A {kind} is visible" per kind in a vocabulary; a confident yes for a kind no
-object in view covers calls the author.
+and not blocked. New objects are found by probe questions (step 0e): in the same Jev call, one atomic
+"A {kind} is visible" per kind in a vocabulary; a confident yes for a kind no object in view covers
+calls the author.
+
+The place buffer: the robot is always somewhere (a room, a corridor, outdoors). A place is a label on the
+view log, like the time, not a book. The current place's statement ("This picture was taken in an office.")
+is asked on every view in the same Jev call, and the view is labelled with the place and Jev's answer. Two
+confident "no" in a row mean the robot left at the first of them; known places it was confirmed in nearby
+are asked first (a return), and only if none is confirmed does the author name where it is now.
+Identity links are the author's proposals, recorded with where and when; they are not scored by Jev.
 """
 import io
 import json
@@ -42,6 +49,8 @@ class Config:
     dismiss_m: float = 2.0        # a kind the author found nothing for stays quiet within this distance of the camera
     split_m: float = 0.6          # a reused object's new point farther than this from all its points = another object
     no_split_kinds: tuple = ("person", "dining table", "bed", "couch", "refrigerator")   # large or moving; None too
+    places: bool = True           # the place buffer (off = objects only, as before it)
+    place_near_m: float = 20.0    # a known place is asked again where the robot is within this of where it was in it
 
 
 def jev_call(questions, view, model):
@@ -59,6 +68,10 @@ class Writer:
     log: list = field(default_factory=list)
     dismissed: list = field(default_factory=list)   # (kind, camera xyz): probe fired, author created nothing new
     pending: dict = field(default_factory=dict)     # belief -> (old, old_t, new, first_t): a change seen once
+    place: str = None                               # the place buffer: the place the robot is in (places.id)
+    place_no: int = 0                               # confident "no" in a row for the current place
+    place_no_t: float = None                        # the first view of that run
+    place_asked_t: float = None                     # last author call for a place not yet confirmed (back-off)
 
     def _visible(self, xyz, view):
         c = self.cfg
@@ -75,7 +88,10 @@ class Writer:
         rec["beliefs"], rec["in_view"] = [b["id"] for b in seen], in_view
 
         # Jev: every belief whose point is in view, plus the probes, one call.
+        here = m.place(self.place) if self.place else None
         qs = {b["id"]: jev_api.noul(b["text"]) for b in seen}
+        if here:
+            qs["place"] = jev_api.noul(here["statement"])
         probes = {f"probe{i}": k for i, k in enumerate(c.probe_kinds)}
         qs.update({q: jev_api.noul(c.probe_template.format(name=k)) for q, k in probes.items()})
         p = {}
@@ -108,6 +124,33 @@ class Writer:
                     del self.pending[bid]   # one view only: not an event
             elif new in ("yes", "no") and old in ("yes", "no") and new != old:
                 self.pending[bid] = (old, old_t, new, view.t)
+        if here:   # the place buffer: label this view, then the leave rule
+            pp = p.get("place")
+            m.label_view(view.id, self.place, pp)
+            st = m.state(pp)
+            if st == "yes":
+                self.place_asked_t = None          # confirmed: the author's naming worked
+            if st == "no":
+                self.place_no, self.place_no_t = self.place_no + 1, self.place_no_t if self.place_no else view.t
+            else:
+                self.place_no = 0
+            if self.place_no >= 2:                 # left at the first of the two "no"
+                m.unlabel_since(self.place, self.place_no_t)
+                rec["left_place"], self.place, self.place_no = self.place, None, 0
+                keep.add("place")
+        rec["place"] = self.place
+        if c.places and self.place is None:
+            cands = [(d, q) for d, q in self._place_candidates(cam) if q != rec.get("left_place")]
+            back = self._place_return(view, cands) if cands else None
+            rec["jev_calls"] += bool(cands)
+            if back:
+                self.place = rec["place"] = back
+                rec["returned_to"], self.place_asked_t = back, None
+                keep.add("place")
+            elif self.place_asked_t is None or view.t - self.place_asked_t >= c.safety_net_s:
+                call.append("place")   # an author that names no place is asked again only after the safety net
+                keep.add("place")
+                self.place_asked_t = view.t
         if rec["uncovered"]:
             keep.add("new")
             call.append("new")
@@ -132,10 +175,8 @@ class Writer:
             self.dismissed += [(k, cam) for k in rec["dismissed"]]
         for bid, old, new, old_t, t in rec["events"]:
             m.add_event(bid, old, new, old_t, t, evidence=obs, t=view.t)   # recorded now, at the confirming view
-        for obj, point, q in rec.pop("pending_links", []):
-            pl, _ = self.jev({"same": jev_api.noul(q)}, view, c.jev_model)
-            rec["jev_calls"] += 1
-            m.add_identity_link(obj, point, view.t, pl["same"], evidence=obs)
+        for obj, point in rec.pop("pending_links", []):
+            m.add_identity_link(obj, point, view.t, None, evidence=obs)   # a proposal: where and when, no Jev score
         m.commit()
         self.log.append(rec)
         return rec
@@ -153,6 +194,28 @@ class Writer:
         pr = geometry.project(xyz, view.K, view.pose)
         return self._pixel_of(xyz, view) is not None and pr is not None and pr[2] <= self.cfg.max_range_m
 
+    # ---------- the place buffer ----------
+    def _place_candidates(self, cam):
+        """Known places the robot was confirmed in within place_near_m of here, nearest first: (distance, place)."""
+        out = []
+        for pl in self.mem.places():
+            pts = self.mem.confirmed_positions(pl["id"])
+            if len(pts):
+                d = float(np.min(np.linalg.norm(pts - cam, axis=1)))
+                if d <= self.cfg.place_near_m:
+                    out.append((d, pl["id"]))
+        return sorted(out)
+
+    def _place_return(self, view, cands):
+        """Ask Jev the nearby known places in one call; the best confident yes is where the robot is (a return)."""
+        p, _ = self.jev({pid: jev_api.noul(self.mem.place(pid)["statement"]) for _, pid in cands}, view,
+                        self.cfg.jev_model)
+        best = max((pid for _, pid in cands), key=lambda pid: p.get(pid) or 0)
+        if self.mem.state(p.get(best)) != "yes":
+            return None
+        self.mem.label_view(view.id, best, p.get(best))
+        return best
+
     def _author(self, view, why, seen, in_view, rec, obs, turn=None):
         m, c = self.mem, self.cfg
         known = []
@@ -164,6 +227,12 @@ class Writer:
                "beliefs_in_view": [{"id": b["id"], "text": b["text"], "objects": m.anchors_of(b["id"]),
                                     "pixel": self._pixel_of((b["x"], b["y"], b["z"]), view)} for b in seen],
                "known_objects": known}
+        if "place" in why.split("+"):
+            cam = np.asarray(view.pose, float)[:3, 3]
+            near = dict((a, d) for d, a in self._place_candidates(cam))
+            ctx["known_places"] = [{"id": pl["id"], "name": pl["name"], "description": pl["description"],
+                                    "metres_away": None if pl["id"] not in near else round(near[pl["id"]], 1)}
+                                   for pl in m.places()]
         out = self.author.write(why, view, ctx, turn)
         rec["author"] = why
         ids, touched = {}, []
@@ -207,19 +276,44 @@ class Writer:
             rec["jev_calls"] += 1
             for bid in new_checkable:
                 m.log_answer(bid, view.t, p=p[bid], view=view.id, model=c.jev_model)
-        for lk in _items(out, "identity_checks", "object", "question"):
+        for lk in _items(out, "identity_checks", "object"):
             obj = ref(lk["object"])
             if obj:
                 point = None
                 if _pixel_ok(lk.get("pixel"), view):
                     xyz = geometry.backproject(lk["pixel"][0], lk["pixel"][1], view.depth, view.K, view.pose)
                     point = None if xyz is None else tuple(float(x) for x in xyz)
-                rec.setdefault("pending_links", []).append((obj, point, lk["question"]))
+                rec.setdefault("pending_links", []).append((obj, point))
                 touched.append(obj)
+        if "place" in why.split("+"):
+            self._set_place(out.get("place"), view, obs, rec)
         if turn_id:
             m.db.execute("UPDATE turns SET beliefs=? WHERE id=?", (json.dumps(told), turn_id))
         rec["created"] = list(ids.values())
         return list(dict.fromkeys(touched))
+
+    def _set_place(self, pl, view, obs, rec):
+        """The author's answer to "where is the robot now": a known place id, or a new place with its statement.
+        Anything else the author returns (wrong types, missing fields) is ignored."""
+        m = self.mem
+        if not isinstance(pl, dict):
+            return
+        pid, name, stmt = pl.get("id"), pl.get("name"), pl.get("statement")
+        if isinstance(pid, str) and m.place(pid):
+            pass
+        elif isinstance(name, str) and name.strip() and isinstance(stmt, str) and stmt.strip():
+            desc = pl.get("description") if isinstance(pl.get("description"), str) else ""
+            pid = m.add_place(name.strip(), view.t, desc, stmt.strip(), evidence=obs)
+            rec.setdefault("created_places", []).append(pid)
+        else:
+            return
+        p, _ = self.jev({"place": jev_api.noul(m.place(pid)["statement"])}, view, self.cfg.jev_model)
+        rec["jev_calls"] += 1
+        m.label_view(view.id, pid, p.get("place"))
+        if m.state(p.get("place")) == "yes":
+            self.place_asked_t = None   # back-off ends only once Jev confirms the place
+        self.place, self.place_no = pid, 0
+        rec["place"] = pid
 
     def _far(self, aid, point):
         pts = self.mem.subject_points(aid)
@@ -267,7 +361,7 @@ def _pixel_ok(px, view):
 
 class LLMAuthor:
     """The LLM author: creates object anchors, writes belief-questions with their pixel, turns speech into
-    meaning beliefs, and proposes identity links for Jev to score. Prompt is frozen in configs/author_prompt.md."""
+    meaning beliefs, names the place the robot is in, and proposes identity links. Prompt: configs/author_prompt.md."""
 
     def __init__(self, llm, prompt_path):
         self.llm = llm

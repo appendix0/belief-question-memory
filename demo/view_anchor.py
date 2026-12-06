@@ -83,7 +83,8 @@ def run():
     for v in views:
         rec = w.process(v)
         rec = {k: rec.get(k) for k in ("view", "t", "beliefs", "in_view", "author", "created", "keep", "jev_calls",
-                                       "probes_yes", "uncovered", "dismissed")} \
+                                       "probes_yes", "uncovered", "dismissed", "place", "left_place",
+                                       "returned_to")} \
             | {"events": [list(e[:3]) for e in rec["events"]]}
         log.append(rec)
         print(json.dumps(rec))

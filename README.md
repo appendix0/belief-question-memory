@@ -9,6 +9,12 @@ desk?"), each tied to a 3D point in the world. On every camera view, a calibrate
 only when a belief changes, something new appears, or a person speaks. Memory is organised as
 object → category → time, and an answer cites the records it used.
 
+The robot also remembers itself. Every view is logged with its time, its pose and the place it was in.
+A place is a label, like the time: Jev checks the current place's statement ("This picture was taken in an
+office.") on every view, two confident "no" in a row mean the robot left, and nearby known places are checked
+before a new one is named. Movement (standing still, turning, going up or down) is derived from the pose log
+when read.
+
 This repository is the code for testing that idea, and the record of what has been tested.
 
 ## Status
@@ -19,7 +25,9 @@ This repository is the code for testing that idea, and the record of what has be
 | 0b | One open "anything new here?" question as the critic's novelty check (`pilot/novelty.py`) | Failed; dropped |
 | 0c–0e | Probe questions ("A cup is visible", 80 COCO kinds) as the view-finder (`pilot/probe*.py`, `pilot/viewfinder.py`) | Done (COCO, TUM RGB-D); adopted |
 | 1 | Writer on real RGB-D walks (`demo/view_anchor.py`) | Done (TUM RGB-D walks) |
-| 2 | OC-NaVQA, CODa sequence 0: memory vs. every 32nd frame, 3 runs per arm | Preregistered; not yet run |
+| 2 | OC-NaVQA, CODa sequence 0: memory vs. every 32nd frame, 3 runs per arm | Done: null result (memory lost; mostly questions about the robot's own path) |
+| 3 | Places as view labels, movement from the pose log, Jev check of images at question time | Built; tested on TUM |
+| 4 | Hybrid reader (records + frames) on OC-NaVQA, CODa sequences 3, 4, 6, 16, 21, 22 | Draft preregistration; building |
 
 Results, logs and run outputs (ids, probabilities and logs only, no images) are in the Hugging Face
 dataset [Appendix0/belief-question-memory-runs](https://huggingface.co/datasets/Appendix0/belief-question-memory-runs).
@@ -29,14 +37,15 @@ dataset [Appendix0/belief-question-memory-runs](https://huggingface.co/datasets/
 | Path | What |
 | --- | --- |
 | `bqm/writer.py` | Writing process per view: visibility check per belief point, one Jev call (beliefs in view + probes), critic, LLM author |
-| `bqm/store.py` | The memory: object → category → time in SQLite; timelines, trails and areas derived on read |
-| `bqm/answer.py` | Answer process: find the objects, read the needed categories, compute, answer with citations |
+| `bqm/store.py` | The memory: object → category → time in SQLite; the view log (time, pose, place label); timelines, visits, trails and areas derived on read |
+| `bqm/movement.py` | The robot's movement from the pose log: positions, standing still, turns, going up or down |
+| `bqm/answer.py` | Answer process: find the objects, read the needed categories, check images with Jev, answer with the robot's path and places, citing records |
 | `bqm/geometry.py`, `bqm/jev.py`, `bqm/llm.py` | Back-projection and reprojection; Jev client; LLM client |
 | `configs/` | Frozen prompts and the probe vocabulary |
 | `pilot/` | Step 0 experiments, each with its frozen config |
 | `demo/` | The writer on TUM RGB-D walks |
 | `eval/oc_navqa/` | OC-NaVQA harness: CODa loader, runner (both arms), scorer; see its README |
-| `preregistrations/` | Sealed preregistration for the OC-NaVQA runs, with its amendments |
+| `preregistrations/` | Preregistrations: sequence 0 (sealed, with amendments) and the hybrid-reader study (draft) |
 | `tests/` | Worked example, review regressions, harness checks (`python -m unittest discover -s tests`) |
 | `HISTORY_REWRITE.md` | Old → new commit ids after two history rewrites before publication |
 

@@ -5,6 +5,10 @@ camera-checkable belief has its own 3D point (the spot it is about) and a subjec
 it is about). Every record is stored once and listed under every anchor it involves. Answers
 are listed through their belief, so the 1 Hz log does not multiply index rows. Timelines are
 derived when read, never stored. Areas are never stored: they are radius searches at question time.
+
+Places are not books. A place is a label on the view log, like its time: every 1 Hz view records where the
+robot was (`views.place`) and Jev's probability for it (`views.place_p`). `places` lists the labels: a name,
+a description and the statement Jev checks. Visits are runs of views with the same label, derived when read.
 """
 import json
 import sqlite3
@@ -20,7 +24,10 @@ CREATE TABLE IF NOT EXISTS anchors (id TEXT PRIMARY KEY, name TEXT, kind TEXT, d
 CREATE TABLE IF NOT EXISTS beliefs (
   id TEXT PRIMARY KEY, text TEXT, answer_type TEXT, source TEXT CHECK (source IN ('seen','told','inferred')),
   subject TEXT, x REAL, y REAL, z REAL, born_t REAL, author TEXT, evidence TEXT);
-CREATE TABLE IF NOT EXISTS views (id TEXT PRIMARY KEY, t REAL, pose TEXT);
+CREATE TABLE IF NOT EXISTS views (id TEXT PRIMARY KEY, t REAL, pose TEXT, place TEXT, place_p REAL);
+CREATE INDEX IF NOT EXISTS views_place ON views (place, t);
+CREATE TABLE IF NOT EXISTS places (id TEXT PRIMARY KEY, name TEXT, description TEXT, statement TEXT, born_t REAL,
+  evidence TEXT);
 CREATE TABLE IF NOT EXISTS answers (belief TEXT, view TEXT, t REAL, p REAL, value TEXT, model TEXT);
 CREATE INDEX IF NOT EXISTS answers_bt ON answers (belief, t);
 CREATE TABLE IF NOT EXISTS events (
@@ -82,7 +89,20 @@ class Memory:
         return bid
 
     def log_view(self, vid, t, pose):
-        self.db.execute("INSERT OR REPLACE INTO views VALUES (?,?,?)", (vid, t, json.dumps(pose)))
+        self.db.execute("INSERT OR REPLACE INTO views (id, t, pose) VALUES (?,?,?)", (vid, t, json.dumps(pose)))
+
+    def add_place(self, name, t, description, statement, evidence=None):
+        pid = self.next_id("P")
+        self.db.execute("INSERT INTO places VALUES (?,?,?,?,?,?)", (pid, name, description, statement, t, evidence))
+        return pid
+
+    def label_view(self, vid, place, p=None):
+        """Where the robot was at this view, with Jev's probability for that place's statement."""
+        self.db.execute("UPDATE views SET place=?, place_p=? WHERE id=?", (place, p, vid))
+
+    def unlabel_since(self, place, t):
+        """The robot had already left `place` at t: views from t on are not in it."""
+        self.db.execute("UPDATE views SET place=NULL, place_p=NULL WHERE place=? AND t>=?", (place, t))
 
     def log_answer(self, belief, t, p=None, value=None, view=None, model=None):
         self.db.execute("INSERT INTO answers VALUES (?,?,?,?,?,?)", (belief, view, t, p, value, model))
@@ -218,10 +238,41 @@ class Memory:
                 out.append(a["id"])
         return out
 
+    def places(self, until=None):
+        q = "SELECT * FROM places" + (" WHERE born_t<=?" if until is not None else "") + " ORDER BY born_t"
+        return [dict(r) for r in self.db.execute(q, [until] if until is not None else [])]
+
+    def place(self, pid):
+        r = self.db.execute("SELECT * FROM places WHERE id=?", (pid,)).fetchone()
+        return dict(r) if r else None
+
+    def place_at(self, t):
+        """The place label of the view at time t (None if unlabelled or no view then)."""
+        r = self.db.execute("SELECT place FROM views WHERE t=?", (t,)).fetchone()
+        return r["place"] if r else None
+
+    def confirmed_positions(self, place):
+        """Where the robot stood when Jev confirmed it was in this place (camera positions)."""
+        rows = self.db.execute("SELECT pose FROM views WHERE place=? AND place_p>=?", (place, self.th.yes))
+        return np.array([json.loads(r["pose"]) for r in rows], float).reshape(-1, 4, 4)[:, :3, 3]
+
+    def visits(self, until):
+        """Runs of consecutive views with the same place label, up to `until`: [{place, start, end}]."""
+        out, cur = [], None
+        for r in self.db.execute("SELECT t, place FROM views WHERE t<=? ORDER BY t", (until,)):
+            if r["place"] is not None and cur is not None and cur["place"] == r["place"]:
+                cur["end"] = r["t"]
+            else:
+                cur = {"place": r["place"], "start": r["t"], "end": r["t"]} if r["place"] is not None else None
+                if cur:
+                    out.append(cur)
+        return out
+
     def robot_position(self, until):
         r = self.db.execute("SELECT pose FROM views WHERE t<=? ORDER BY t DESC LIMIT 1", (until,)).fetchone()
         return None if not r else np.asarray(json.loads(r["pose"]), float)[:3, 3]
 
     def stats(self):
         return {c: self.db.execute(f"SELECT COUNT(*) n FROM {c}").fetchone()["n"]
-                for c in ("anchors", "beliefs", "views", "answers", "events", "identity_links", "observations", "turns")}
+                for c in ("anchors", "beliefs", "views", "answers", "events", "identity_links", "observations", "turns",
+                          "places")}
