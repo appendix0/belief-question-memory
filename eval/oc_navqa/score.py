@@ -78,7 +78,7 @@ def main():
     ap.add_argument("--judge-text", action="store_true")
     a = ap.parse_args()
     d = Path(a.run_dir)
-    judge = None
+    judge, llm = None, None
     if a.judge_text:
         sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
         from bqm.llm import LLM
@@ -95,6 +95,7 @@ def main():
         r["error"] = error_of(r, judge)
     man = json.loads((d / "manifest.json").read_text())
     out = {"run_id": man["run_id"], "commit": man["commit"], "dirty": man["dirty"], "judge_text": a.judge_text,
+           "judge_models_reported": sorted(llm.models_seen) if llm else None,
            "summary": summary(rows), "per_question": [{k: r[k] for k in ("id", "type", "prediction", "error")} for r in rows]}
     (d / "scores.json").write_text(json.dumps(out, indent=2))
     print(json.dumps(out["summary"], indent=2))

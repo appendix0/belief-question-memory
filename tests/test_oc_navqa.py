@@ -136,6 +136,30 @@ class PrimaryOutcome(unittest.TestCase):
         self.assertEqual((s["questions"], s["share_correct"]), (2, 0.5))
 
 
+class PooledOutcome(unittest.TestCase):
+    def test_one_run_pooled_over_sequences_split_by_reader(self):
+        import tempfile
+        import primary
+        def write(d, arm, oks):
+            d.mkdir(parents=True)
+            rows = []
+            for i, ok in enumerate(oks):
+                r = record(Scoring.q(None, "binary", {"text": ["yes"]}), {"value": "yes" if ok else "no"})
+                r["id"] = f"{d.parent.name}-{i}"
+                rows.append(r)
+            (d / "answers.jsonl").write_text("\n".join(json.dumps(r) for r in rows))
+            (d / "manifest.json").write_text(json.dumps({"run_id": d.name, "arm": arm, "commit": "c", "dirty": False}))
+        with tempfile.TemporaryDirectory() as t:
+            g = Path(t) / "r1"
+            write(g / "seq3" / "records", "records", [1, 0, 0, 0])        # 1/4
+            write(g / "seq4" / "records", "records", [1, 1])              # 2/2 -> pooled 3/6, not mean(0.25, 1)
+            write(g / "seq3" / "hybrid", "hybrid", [1, 1, 1, 0])
+            out = {r["arm"]: r for r in primary.pooled(g)}
+        self.assertEqual((out["records"]["sequences"], out["records"]["questions"], out["records"]["share_correct"]),
+                         (2, 6, 0.5))
+        self.assertEqual(out["hybrid"]["share_correct"], 0.75)
+
+
 class MemoryArmPosition(unittest.TestCase):
     """A malformed position reply must not lose the answer (the frames arm already checks its form)."""
 

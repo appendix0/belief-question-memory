@@ -1,6 +1,7 @@
 """Primary outcome of the OC-NaVQA preregistration (§10), from run directories written by run.py.
 
     python eval/oc_navqa/primary.py runs/oc_navqa/<run_id> [<run_id> ...] [--out FILE]
+    python eval/oc_navqa/primary.py <run group> [<run group> ...]   # pooled: every answers.jsonl below each group
 
 Share correct over the non-text questions: position within 15 m of the ground truth, time or duration
 within 2 min, yes/no by exact match. A missing answer is wrong (score.py's DAAAM metrics instead score
@@ -43,12 +44,28 @@ def run_share(run_dir):
             "per_question": per_q}
 
 
+def pooled(group):
+    """One run over several sequences: every run directory (answers.jsonl + manifest.json) below `group`, split by
+    arm; the share is over all their non-text questions together (pooled, not a mean of per-sequence shares)."""
+    by = {}
+    for ans in sorted(Path(group).rglob("answers.jsonl")):
+        r = run_share(ans.parent)
+        by.setdefault(r["arm"], []).append(r)
+    out = []
+    for arm, rs in by.items():
+        per_q = {q: c for r in rs for q, c in r["per_question"].items()}
+        out.append({"run_id": f"{Path(group).name}:{arm}", "arm": arm, "commit": sorted({r["commit"] for r in rs}),
+                    "dirty": any(r["dirty"] for r in rs), "sequences": len(rs), "questions": len(per_q),
+                    "share_correct": float(np.mean(list(per_q.values()))) if per_q else None, "per_question": per_q})
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("run_dirs", nargs="+")
     ap.add_argument("--out")
     a = ap.parse_args()
-    runs = [run_share(d) for d in a.run_dirs]
+    runs = [r for d in a.run_dirs for r in ([run_share(d)] if (Path(d) / "answers.jsonl").exists() else pooled(d))]
     arms = {}
     for r in runs:
         arms.setdefault(r["arm"], []).append(r["share_correct"])

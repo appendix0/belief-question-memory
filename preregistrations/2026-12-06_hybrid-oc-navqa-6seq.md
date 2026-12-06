@@ -1,9 +1,9 @@
 # Preregistration (DRAFT, NOT SEALED): hybrid reader over belief-question memory on OC-NaVQA, six CODa sequences
 
 - **Style:** agent (local adaptation; the git commit is the timestamp authority)
-- **Version:** v0 draft, 2026-12-06. Not sealed: the hybrid reader, the 4-s thumbnails, the Jev scan and the
-  LiDAR-depth loader are not built, and the [CLARIFY] items below are open. Order: build → code review →
-  Step 0 pilot → resolve every [CLARIFY] → seal → /preflight → campaign.
+- **Version:** v1, 2026-12-06. Built (place labels, movement, thumbnails, Jev scan, hybrid reader, LiDAR-depth
+  loader), code-reviewed (10 findings fixed), Step 0 run (§14), every open item resolved. Order from here:
+  seal → /preflight → campaign.
 - **Author:** Roy (study owner); drafted by Claude Code. Roy's decisions of 2026-12-06: arms = hybrid,
   records-only, every-32-s frames; frame search = Jev scan; thumbnails every 4 s; data = OC-NaVQA on CODa
   sequences 3, 4, 6, 16, 21, 22 with depth from the LiDAR; ablations are a later, separate study.
@@ -29,12 +29,12 @@ often correctly than the same memory read once through its records, and than a r
 | Jev: per-view beliefs, probes, place statement; question-time check; frame scan | `jev-latest` (TypeSafe System One) | each run records the version Jev reports (last seen `jev-1.14.0`) |
 | Author (writer) | `gpt-5.6-luna` | `model` field of every response recorded |
 | Reader, all arms | `gpt-5.6-luna` | as above |
-| Text judge (secondary metric only) | `gpt-5-mini`, DAAAM's judge prompt | resolved model recorded [CLARIFY: score.py does not record it yet] |
+| Text judge (secondary metric only) | `gpt-5-mini`, DAAAM's judge prompt | the model each response reports is recorded in scores.json (`judge_models_reported`) |
 
 ## 4. Decoding settings and tools — MUST
 
 - LLM calls: chat completions, `response_format: json_object`; temperature, top_p, max_tokens unset
-  (provider defaults); reasoning effort unset [CLARIFY: set it explicitly?]; unseeded; up to 4 retries on
+  (provider defaults); reasoning effort not set (the provider's default, the same for every reader and the author); unseeded; up to 4 retries on
   429/5xx/network errors.
 - Jev: calibrated yes/no (`noul`) questions only.
 - **Hybrid reader tools** (JSON tool calls, no code execution), all refusing anything recorded after t_q:
@@ -130,8 +130,9 @@ not tune on these sequences."
 - No question is excluded. An answer whose call raises an error is kept and scored as missing.
 - A run that crashes before all answers are written is restarted with a new run id; the crashed run is kept,
   listed, never pooled.
-- Every view the loader yields is used; a second with no cam0 frame or no LiDAR scan within 100 ms is skipped
-  and counted [CLARIFY: tolerance].
+- Every view the loader yields is used. cam0 and the LiDAR share CODa's frame index, so no time pairing is
+  needed; a selected frame whose image or depth file is missing is skipped (manifest: `selected_frames` vs
+  `views`). All six sequences were fetched completely (9,069 views).
 
 ## 14. Step 0 — Jev scan pilot (before the seal)
 
@@ -142,7 +143,18 @@ most frequent labelled object classes, terrain and vegetation excluded), scan ev
 with "This picture shows <class>."
 Measures: share of in-view stretches with at least one frame at p ≥ 0.85 (recall), frames at p ≥ 0.85
 outside every stretch per scan (false hits), cost and seconds per scan. Go if recall ≥ 0.7 and ≤ 3 false hits
-per scan (Roy, 2026-12-06). No reader prompt is tuned on this pilot; it uses sequence 3, which stays in the
+per scan (Roy, 2026-12-06).
+
+**Step 0 result (run 2026-12-06, before the seal; `runs/scan_pilot/results.json`).** CODa labels only about two
+~25-s windows per sequence (none for 21 and 22), so the pilot scored by class over the labelled 1 Hz frames of
+sequences 3, 4, 6 and 16 (722 frames, 10 classes, full frame and thumbnail, 13,070 Jev checks, `jev-1.14.0`).
+Per-stretch recall 0.646 (full) and 0.533 (thumbnail); false hits per 400-frame scan 7.6 and 4.8. **The gate
+was missed.** In 9 sampled false hits the object was visible but unlabelled (poles, parked cars, bins), so the
+false-hit figure overstates Jev's errors; the recall shortfall is real and concentrated on small or distant
+things (emergency phone 2/9 stretches, railing 5/21, traffic sign 15/34), worse on thumbnails.
+**Roy's decision (2026-12-06): go anyway.** The scan stays one of the hybrid's tools, unchanged; this shortfall
+is a known limit of the study: a frame the scan misses can still be reached by time, place or an
+object's book, and the reader looks at the scan's best hits itself. No reader prompt is tuned on this pilot; it uses sequence 3, which stays in the
 task set (the pilot reads no question or answer).
 
 ## 15. Sealed file set (declared; hashed at seal)
