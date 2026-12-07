@@ -51,6 +51,10 @@ class Config:
     no_split_kinds: tuple = ("person", "dining table", "bed", "couch", "refrigerator")   # large or moving; None too
     places: bool = True           # the place buffer (off = objects only, as before it)
     place_near_m: float = 20.0    # a known place is asked again where the robot is within this of where it was in it
+    author_near_m: float = 15.0   # the author sees known objects with a point this close to the camera (or in view)
+    author_max_objects: int = 40  # ... at most this many, nearest first (objects in view always shown)
+    new_cooldown_s: float = 10.0  # a kind the author was just called for stays quiet this long (0 = no cooldown) ...
+    new_cooldown_m: float = 5.0   # ... while the camera is within this distance of where that call was made
     thumb_s: float = 4.0          # a thumbnail every this many seconds, whatever the critic decides (0 = none)
     thumb_short_px: int = 320     # thumbnail short side (Jev rejects images whose short side is under ~300 px)
 
@@ -75,6 +79,7 @@ class Writer:
     place_no_t: float = None                        # the first view of that run
     place_asked_t: float = None                     # last author call for a place not yet confirmed (back-off)
     thumb_t: float = None                           # when the last thumbnail was kept
+    kind_called: dict = field(default_factory=dict) # kind -> (time, camera xyz) of the last author call for it
 
     def _visible(self, xyz, view):
         c = self.cfg
@@ -110,7 +115,8 @@ class Writer:
             self._in_frame(pt, view) for pt in m.subject_points(a["id"])))}
         rec["probes_yes"] = [k for q, k in probes.items() if (p.get(q) or 0) >= c.yes]   # no answer = not yes
         rec["uncovered"] = [k for k in rec["probes_yes"] if k not in covered and not any(
-            d == k and np.linalg.norm(cam - x) <= c.dismiss_m for d, x in self.dismissed)]
+            d == k and np.linalg.norm(cam - x) <= c.dismiss_m for d, x in self.dismissed)
+            and not self._cooling(k, view.t, cam)]
 
         # Critic: decide everything to write, keep the observation, then write citing it.
         keep, call = set(), []
@@ -172,6 +178,7 @@ class Writer:
         rec["keep"] = sorted(keep)
         if call:
             touched = self._author(view, "+".join(call), seen, in_view, rec, obs, turn=turn)
+            self.kind_called.update({k: (view.t, cam) for k in rec["uncovered"]})   # stamped once the call succeeded
             if obs:
                 m._list(touched, "observations", view.t, obs)
             # found = a new object of that kind with at least one point (one without a point can never cover it)
@@ -199,6 +206,12 @@ class Writer:
         pr = geometry.project(xyz, view.K, view.pose)
         return self._pixel_of(xyz, view) is not None and pr is not None and pr[2] <= self.cfg.max_range_m
 
+    def _cooling(self, kind, t, cam):
+        """A kind the author was just called for, near here: quiet for new_cooldown_s within new_cooldown_m."""
+        last = self.kind_called.get(kind)
+        return bool(last) and t - last[0] < self.cfg.new_cooldown_s and \
+            float(np.linalg.norm(cam - last[1])) <= self.cfg.new_cooldown_m
+
     # ---------- the place buffer ----------
     def _place_candidates(self, cam):
         """Known places the robot was confirmed in within place_near_m of here, nearest first: (distance, place)."""
@@ -223,15 +236,30 @@ class Writer:
 
     def _author(self, view, why, seen, in_view, rec, obs, turn=None):
         m, c = self.mem, self.cfg
-        known = []
+        # The author's list of known objects is bounded: those in view, then the nearest within author_near_m (at
+        # most author_max_objects in all, objects in view always kept), plus objects that have no 3D point at all
+        # (known only from what people said; few), so the prompt does not grow with the whole memory.
+        cam = np.asarray(view.pose, float)[:3, 3]
+        near, pointless = [], []
         for a in m.anchors():
-            pix = next((px for px in (self._pixel_of(pt, view) for pt in m.subject_points(a["id"])) if px), None)
+            pts = m.subject_points(a["id"])
+            d = float(np.min(np.linalg.norm(pts - cam, axis=1))) if len(pts) else None
+            if a["id"] in in_view or (d is not None and d <= c.author_near_m):
+                near.append((a["id"] not in in_view, d if d is not None else 0.0, d, a, pts))
+            elif d is None:
+                pointless.append((True, 0.0, None, a, pts))
+        near.sort(key=lambda x: (x[0], x[1]))
+        known = []
+        for not_in_view, _, d, a, pts in near[:max(c.author_max_objects, sum(1 for x in near if not x[0]))] + pointless:
+            pix = next((px for px in (self._pixel_of(pt, view) for pt in pts) if px), None)
             known.append({"id": a["id"], "name": a["name"], "kind": a["kind"], "description": a["description"],
-                          "in_view": a["id"] in in_view, "pixel": pix})
+                          "in_view": a["id"] in in_view, "pixel": pix,
+                          "metres_away": None if d is None else round(d, 1)})
         ctx = {"time": view.t, "jev_sees_uncovered": rec.get("uncovered", []), "kinds": list(c.probe_kinds),
                "beliefs_in_view": [{"id": b["id"], "text": b["text"], "objects": m.anchors_of(b["id"]),
                                     "pixel": self._pixel_of((b["x"], b["y"], b["z"]), view)} for b in seen],
-               "known_objects": known}
+               "known_objects": known, "known_objects_within_m": c.author_near_m,
+               "known_objects_at_most": c.author_max_objects}
         if "place" in why.split("+"):
             cam = np.asarray(view.pose, float)[:3, 3]
             near = dict((a, d) for d, a in self._place_candidates(cam))

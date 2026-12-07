@@ -17,8 +17,11 @@ You are called because ("called_because"):
 You receive the camera image and JSON context:
 - "beliefs_in_view": beliefs already asked here, with the pixel where each one falls.
 - "kinds": the vision model's vocabulary of object kinds.
-- "known_objects": every object in memory, with its kind. "in_view": true means one of its belief points is
-  in view now; "pixel" is where one of its points falls in this image (null if none does).
+- "known_objects": the objects in memory near the robot (a point within "known_objects_within_m" metres, at
+  most "known_objects_at_most" of them, nearest first), any object in view, and objects known only from what
+  people said; objects farther away are not listed. "in_view": true means one of its belief points is in
+  view now; "pixel" is where one of its points falls in this image (null if none does); "metres_away" is how
+  far its nearest point is from the camera (null if it has no point).
 
 Anchors (objects)
 - An object is anything a person might ask about: a headset, a mug, a monitor, a chair, and

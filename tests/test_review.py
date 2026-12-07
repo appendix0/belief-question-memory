@@ -19,7 +19,7 @@ from test_worked_example import DEPTH, DESK_POSE, K, FakeLLM, ScriptedAuthor, Sc
 
 def run_example(tmp):
     mem = Memory(Path(tmp) / "m.sqlite", gap_s=120)
-    w = Writer(mem, ScriptedAuthor(), Config(safety_net_s=3600, places=False, thumb_s=0), image_dir=Path(tmp) / "img", jev=ScriptedJev())
+    w = Writer(mem, ScriptedAuthor(), Config(safety_net_s=3600, places=False, thumb_s=0, new_cooldown_s=0), image_dir=Path(tmp) / "img", jev=ScriptedJev())
     v = lambda t: View(f"v{t}", t, b"\xff\xd8jpeg", DEPTH, K, DESK_POSE)  # noqa: E731
     w.process(v(clock(2, 40)))
     w.process(v(clock(2, 52)), turn={"text": "The headset next to the monitor is mine."})
@@ -172,7 +172,7 @@ class Probes(unittest.TestCase):
         self.d.cleanup()
 
     def run_view(self, yes, author, t=1.0, pose=DESK_POSE):
-        w = getattr(self, "w", None) or Writer(self.m, author, Config(probe_kinds=("cup", "laptop", "bear"), places=False, thumb_s=0),
+        w = getattr(self, "w", None) or Writer(self.m, author, Config(probe_kinds=("cup", "laptop", "bear"), places=False, thumb_s=0, new_cooldown_s=0),
                                                jev=self.Jev(yes))
         w.author, w.jev, self.w = author, self.Jev(yes), w
         return w.process(View(f"v{t}", t, b"", DEPTH, K, pose))
@@ -180,7 +180,7 @@ class Probes(unittest.TestCase):
     def test_hidden_point_in_frame_still_covers(self):
         a = self.Author()
         blocked = np.full((480, 640), 1.0)                                # something in front of the mug's point
-        w = Writer(self.m, a, Config(probe_kinds=("cup",), places=False, thumb_s=0), jev=self.Jev(["cup"]))
+        w = Writer(self.m, a, Config(probe_kinds=("cup",), places=False, thumb_s=0, new_cooldown_s=0), jev=self.Jev(["cup"]))
         r = w.process(View("v", 1.0, b"", blocked, K, DESK_POSE))
         self.assertEqual((r["beliefs"], r["uncovered"], a.calls), ([], [], []))
 
@@ -198,7 +198,7 @@ class Probes(unittest.TestCase):
         class NullJev:
             def __call__(self, qs, view, model):
                 return {k: None for k in qs}, {}
-        w = Writer(self.m, self.Author(), Config(probe_kinds=("laptop",), places=False, thumb_s=0), jev=NullJev())
+        w = Writer(self.m, self.Author(), Config(probe_kinds=("laptop",), places=False, thumb_s=0, new_cooldown_s=0), jev=NullJev())
         r = w.process(View("v", 1.0, b"", DEPTH, K, DESK_POSE))
         self.assertEqual(r["probes_yes"], [])
 
@@ -272,7 +272,7 @@ class TwoViewChange(unittest.TestCase):
             class A:
                 def write(self, *a, **k):
                     return {}
-            w = Writer(m, A(), Config(safety_net_s=1e9, places=False, thumb_s=0), jev=J())
+            w = Writer(m, A(), Config(safety_net_s=1e9, places=False, thumb_s=0, new_cooldown_s=0), jev=J())
             for t in range(len(ps)):
                 w.process(View(f"v{t}", float(t), b"", DEPTH, K, DESK_POSE))
             return [dict(r) for r in m.db.execute("SELECT * FROM events")]

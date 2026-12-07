@@ -191,6 +191,75 @@ class PlaceBuffer(unittest.TestCase):
         self.assertEqual(len(a.calls), len(bad))
 
 
+class AuthorScale(unittest.TestCase):
+    """The writer's cost must not grow with the whole memory: the author sees only nearby objects, and a kind it was
+    just called for stays quiet for new_cooldown_s."""
+
+    def test_author_sees_only_the_nearest_objects(self):
+        with tempfile.TemporaryDirectory() as d:
+            m = Memory(Path(d) / "m.sqlite")
+            for k in range(120):                                   # objects every 0.25 m along x, 0 to 30 m: 59 within 15 m
+                a = m.add_anchor(f"cone {k}", 0.0, "a traffic cone")
+                m.add_belief(f"Cone {k} is on the road.", 0.0, objects=[a], point=(0.25 * k, 3.0, 0.0))
+            seen = {}
+
+            class A:
+                def write(self, why, view, ctx, turn=None):
+                    seen.update(ctx)
+                    return {}
+            w = Writer(m, A(), Config(places=False, thumb_s=0, safety_net_s=0), jev=Jev())
+            w.process(view(0, 0, 0))                               # camera at the origin
+            names = [o["name"] for o in seen["known_objects"]]
+            self.assertEqual(len(names), 40)                       # capped
+            self.assertTrue(all(o["metres_away"] <= 15 for o in seen["known_objects"]))
+            self.assertEqual(names[0], "cone 0")                   # nearest first
+            self.assertNotIn("cone 100", names)                    # 25 m away: not listed
+
+    def test_new_object_calls_cool_down_per_kind(self):
+        class Probe(Jev):
+            def __call__(self, questions, view, model):
+                return {k: 0.95 if "person" in q["instructions"] else 0.05 for k, q in questions.items()}, {}
+        with tempfile.TemporaryDirectory() as d:
+            m = Memory(Path(d) / "m.sqlite")
+            a = Author({})
+            w = Writer(m, a, Config(places=False, thumb_s=0, safety_net_s=1e9, probe_kinds=("person",)), jev=Probe())
+            for t in range(25):
+                w.process(view(t, 0.3 * t, 0))                     # creeping 0.3 m/s: within 5 m for 10 s
+            self.assertEqual([c[0] for c in a.calls], [0.0, 10.0, 20.0])
+
+    def test_cooldown_applies_only_near_the_last_call(self):
+        """Review finding 3: walking on, a new object of the same kind 6 m further is not held back."""
+        class Probe(Jev):
+            def __call__(self, questions, view, model):
+                return {k: 0.95 if "person" in q["instructions"] else 0.05 for k, q in questions.items()}, {}
+        with tempfile.TemporaryDirectory() as d:
+            m = Memory(Path(d) / "m.sqlite")
+            a = Author({})
+            w = Writer(m, a, Config(places=False, thumb_s=0, safety_net_s=1e9, probe_kinds=("person",)), jev=Probe())
+            for t in range(25):
+                w.process(view(t, t, 0))                           # walking 1 m/s
+            self.assertEqual([c[0] for c in a.calls], [0.0, 6.0, 12.0, 18.0, 24.0])
+
+    def test_objects_without_a_point_are_listed(self):
+        """Review finding 1: an object known only from what a person said reaches the author (no duplicate)."""
+        with tempfile.TemporaryDirectory() as d:
+            m = Memory(Path(d) / "m.sqlite")
+            p = m.add_anchor("passport", 0.0, "the user's passport")
+            m.add_belief("Who owns the passport?", 0.0, objects=[p], source="told")
+            far = m.add_anchor("bench", 0.0, "a bench")
+            m.add_belief("The bench is on the plaza.", 0.0, objects=[far], point=(50.0, 0.0, 0.0))
+            seen = {}
+
+            class A:
+                def write(self, why, view, ctx, turn=None):
+                    seen.update(ctx)
+                    return {}
+            Writer(m, A(), Config(places=False, thumb_s=0, safety_net_s=0), jev=Jev()).process(view(0, 0, 0))
+            got = {o["name"]: o["metres_away"] for o in seen["known_objects"]}
+            self.assertEqual(got, {"passport": None})                   # the far bench is not listed
+            self.assertEqual(seen["known_objects_within_m"], 15.0)
+
+
 class QuestionTimeCheck(unittest.TestCase):
     def test_best_images_by_jev_in_time_order(self):
         with tempfile.TemporaryDirectory() as d:

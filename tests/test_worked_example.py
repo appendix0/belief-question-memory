@@ -93,7 +93,7 @@ class WorkedExample(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.mem = Memory(Path(cls.tmp.name) / "m.sqlite", gap_s=120)  # views here are 60 s apart
         cls.author = ScriptedAuthor()
-        w = Writer(cls.mem, cls.author, Config(safety_net_s=2 * H, probe_kinds=("tv", "headset"), places=False, thumb_s=0),
+        w = Writer(cls.mem, cls.author, Config(safety_net_s=2 * H, probe_kinds=("tv", "headset"), places=False, thumb_s=0, new_cooldown_s=0),
                    image_dir=Path(cls.tmp.name) / "img", jev=ScriptedJev())
 
         def view(t, pose=DESK_POSE):
